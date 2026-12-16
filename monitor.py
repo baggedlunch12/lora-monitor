@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Detect, identify and collect LoRa transmissions with a USRP B205mini (receive only).
+
+  ./monitor.py                       cycle through all US bands
+  ./monitor.py --band meshtastic     stay on one band
+  ./monitor.py --file x.sc16 --band meshtastic   replay a recording
+  ./monitor.py --report              summarise what has been collected
+"""
+import argparse
+import json
+import queue
+import sqlite3
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+import numpy as np
+from scipy.fft import fft
+from lora_dsp import channelize, scan
+
+K = 1000
+# longest: seconds of each packet to save (US LoRaWAN uplinks may last 0.4 s)
+BANDS = {
+    "meshtastic": {"freq": 906_875 * K, "rate": 1000 * K, "longest": 2, "presets": [(11, 250 * K), (10, 250 * K), (9, 250 * K),
+                                                    (8, 250 * K), (7, 250 * K), (11, 125 * K)]},
+    "lorawan": {"freq": 904_600 * K, "rate": 2000 * K, "longest": 0.5, "presets": [(7, 125 * K), (8, 125 * K), (9, 125 * K),
+                                                 (10, 125 * K), (8, 500 * K)]},
+    "meshcore": {"freq": 910_525 * K, "rate": 1000 * K, "longest": 2, "presets": [(7, 62_500), (8, 62_500), (10, 250 * K),
+                                                  (11, 250 * K)]},
+}
+HOP_S = 2      # seconds of new signal handled per step
+TAIL_S = 2     # look-ahead, so a packet can be saved whole
+DATA = Path(__file__).resolve().parent / "data"
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS detections(
+ id INTEGER PRIMARY KEY, time TEXT, band TEXT, freq_hz INTEGER, sf INTEGER, bw INTEGER,
+ snr_db REAL, sync INTEGER, network TEXT, verified INTEGER, airtime_ms REAL, clip TEXT)"""
+
+
+def read_file(fh, fs):
+    """Blocks from 16-bit IQ, the default format of uhd's rx_samples_to_file."""
+    while len(b := fh.read(HOP_S * fs * 4)):
+        raw = np.frombuffer(b[: len(b) // 4 * 4], "<i2")
+        yield (raw.astype(np.float32) / 32768).view(np.complex64)
+
+
+def cut(x, d, fs, longest):
+    """The packet's channel at twice its bandwidth, from 10 ms before it, and its airtime."""
+    rate, tenth = d.bw * 2, fs // 10       # whole tenths of a second keep the FFT sizes fast
+    start = max(0, d.sample - fs // 100)
+    x = x[start : start + int((longest + 0.1) * 10) * tenth]
+    if len(x) % tenth:
+        x = np.pad(x, (0, tenth - len(x) % tenth))
+    y = channelize(fft(x), d.offset_hz, fs, rate)
+    first = round((d.sample - start) / fs * rate)
+    air = airtime(y[first:], rate, d.noise * rate / fs, 2**d.sf / d.bw)
+    return y[: first + int(((air or longest) + 0.02) * rate)], air
+
+
+def airtime(y, rate, noise_power, symbol):
+    """Seconds until channel power drops back to the noise (None if too weak to tell)."""
+    step = int(rate * max(0.004, symbol))
+    p = (np.abs(y[: len(y) // step * step]) ** 2).reshape(-1, step).mean(1)
+    level = p[: max(1, int(8 * symbol * rate / step))].mean()      # the preamble
+    noise_power = min(noise_power, np.percentile(p, 20))            # usually after the packet
+    if level < 1.08 * noise_power:
+        return None
+    quiet = p < (level + noise_power) / 2
+    ends = np.nonzero(quiet[:-1] & quiet[1:])[0]
+    return float(ends[0] * step / rate) if len(ends) else len(y) / rate
+
+
+class Store:
+    def __init__(self, root, max_mb):
+        self.clips = root / "clips"
+        self.clips.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(root / "detections.db")
+        self.db.execute(SCHEMA)
+        self.max_bytes = max_mb * 1_000_000
+
+    def add(self, when, band, centre, d, y, air):
+        freq, rate = round(centre + d.offset_hz), d.bw * 2
+        name = f"{when:%Y%m%dT%H%M%S.%f}_{freq}_sf{d.sf}_bw{d.bw}"
+        (np.ascontiguousarray(y).astype(np.complex64)).tofile(self.clips / f"{name}.sigmf-data")
+        (self.clips / f"{name}.sigmf-meta").write_text(json.dumps({
+            "global": {"core:datatype": "cf32_le", "core:sample_rate": rate, "core:version": "1.0.0",
+                       "core:description": f"LoRa SF{d.sf} BW{d.bw} sync={d.sync} {d.network}"},
+            "captures": [{"core:sample_start": 0, "core:frequency": freq,
+                          "core:datetime": when.isoformat().replace("+00:00", "Z")}],
+            "annotations": []}))
+        self.db.execute("INSERT INTO detections VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)",
+                        (when.isoformat(), band, freq, d.sf, d.bw, round(d.snr_db, 1), d.sync,
+                         d.network, d.verified, air and round(air * 1000), name))
+        self.db.commit()
+        self.prune()
+        sync = f"0x{d.sync:02X}" if d.sync is not None else "-"
+        print(f"{when:%H:%M:%S} {freq / 1e6:9.4f} MHz  SF{d.sf:<2} BW{d.bw / 1e3:<5g} "
+              f"SNR {d.snr_db:5.1f} dB  sync {sync:4}  {d.network}"
+              f"{'' if d.verified else '  (unverified)'}", flush=True)
+
+    def prune(self):
+        files = sorted(self.clips.glob("*.sigmf-data"))
+        size = sum(f.stat().st_size for f in files)
+        for f in files:
+            if size <= self.max_bytes:
+                break
+            size -= f.stat().st_size
+            f.unlink()
+            f.with_suffix(".sigmf-meta").unlink(missing_ok=True)
+
+
+def process(blocks, band, store, pool, t0):
+    """blocks: HOP-sized complex arrays; None stands for a block that was lost."""
+    centre, fs, presets = (BANDS[band][k] for k in ("freq", "rate", "presets"))
+    hop, tail = HOP_S * fs, TAIL_S * fs
+    buf, done, count, recent = np.empty(0, np.complex64), 0, 0, []
+
+    def step(buf, limit):
+        nonlocal count, recent
+        found = scan(buf, presets, fs, limit, pool, recent)
+        cuts = pool.map(lambda d: cut(buf, d, fs, BANDS[band]["longest"]), found)
+        for d, (y, air) in zip(found, cuts):
+            when = datetime.fromtimestamp(t0 + (done + d.sample) / fs, timezone.utc)
+            store.add(when, band, centre, d, y, air)
+            count += 1
+        recent = [replace(d, sample=d.sample - limit) for d in (*recent, *found)
+                  if d.sample - limit > -5 * fs]
+    for b in blocks:
+        if b is None:
+            if len(buf):
+                step(buf, len(buf))
+            buf, done = np.empty(0, np.complex64), done + len(buf) + hop
+            continue
+        buf = np.concatenate([buf, b])
+        if len(buf) >= hop + tail:
+            step(buf, hop)
+            buf, done = buf[hop:], done + hop
+    if len(buf):
+        step(buf, len(buf))
+    return count
+
+
+class Radio:
+    """Receive-only use of a USRP B2xx on its RX2 port."""
+
+    def __init__(self, gain):
+        import uhd
+        self.uhd = uhd
+        try:
+            self.usrp = uhd.usrp.MultiUSRP("type=b200")
+        except RuntimeError as e:
+            sys.exit(f"Could not open the USRP ({e}).\nCheck it is in a blue USB 3 port: uhd_find_devices")
+        self.usrp.set_rx_antenna("RX2")
+        self.usrp.set_rx_gain(gain)
+        self.rx = None
+
+    def blocks(self, freq, fs, seconds=None):
+        """Yield blocks tuned to freq. On overload, lose whole blocks instead of stalling."""
+        types, hop = self.uhd.types, HOP_S * fs
+        self.rx = None             # release the old stream before changing the rate
+        self.usrp.set_rx_rate(fs)
+        if abs(self.usrp.get_rx_rate() - fs) > 1:
+            sys.exit(f"The radio cannot run at {fs} samples/s")
+        args = self.uhd.usrp.StreamArgs("fc32", "sc16")
+        args.channels = [0]
+        self.rx = self.usrp.get_rx_stream(args)
+        self.usrp.set_rx_freq(types.TuneRequest(freq))
+        time.sleep(0.1)
+        q, stop = queue.Queue(4), threading.Event()
+
+        def read():
+            meta = types.RXMetadata()
+            small = np.empty((1, self.rx.get_max_num_samps()), np.complex64)
+            while self.rx.recv(small, meta, 0.0):      # left over from the last band
+                pass
+            cmd = types.StreamCMD(types.StreamMode.start_cont)
+            cmd.stream_now = True
+            self.rx.issue_stream_cmd(cmd)
+            missed, left = 0, seconds and max(1, round(seconds / HOP_S))
+            try:
+                while not stop.is_set() and left != 0:
+                    block, n, ok = np.empty((1, hop), np.complex64), 0, True
+                    while n < hop and not stop.is_set():
+                        got = self.rx.recv(block[:, n:], meta, 1.0)
+                        if meta.error_code == types.RXMetadataErrorCode.timeout:
+                            raise RuntimeError("the radio stopped sending samples")
+                        if meta.error_code != types.RXMetadataErrorCode.none:
+                            ok = False                 # overflow: samples missing here
+                        n += got
+                    left = left and left - 1
+                    if ok and np.abs(block[0, ::50]).max() > 0.9:
+                        print("warning: input near clipping, lower --gain", file=sys.stderr)
+                    missed += not ok
+                    try:
+                        while ok and missed:
+                            q.put_nowait(None)
+                            missed -= 1
+                        if ok:
+                            q.put_nowait(block[0])
+                    except queue.Full:
+                        missed += 1
+                        ok = False
+                    if not ok:
+                        print("warning: overload, lost 2 s", file=sys.stderr)
+            except Exception as e:
+                q.put(e)
+            finally:
+                self.rx.issue_stream_cmd(types.StreamCMD(types.StreamMode.stop_cont))
+                q.put("end")
+        thread = threading.Thread(target=read, daemon=True)
+        thread.start()
+        try:
+            while not isinstance(b := q.get(), str):
+                if isinstance(b, Exception):
+                    raise b
+                yield b
+        finally:
+            stop.set()
+            while thread.is_alive():
+                try:
+                    q.get(timeout=0.1)
+                except queue.Empty:
+                    pass
+
+
+def report(root):
+    if not (root / "detections.db").exists():
+        sys.exit("Nothing collected yet.")
+    db = sqlite3.connect(root / "detections.db")
+    print(f"{'network':26}{'MHz':>9}  {'SF/BW':10}{'count':>6}{'best SNR':>10}  last seen (UTC)")
+    for net, f, sf, bw, n, snr, last in db.execute(
+            "SELECT network, round(freq_hz/1e6,2), sf, bw, count(*), max(snr_db), max(time) "
+            "FROM detections GROUP BY 1,2,3,4 ORDER BY 5 DESC"):
+        print(f"{net:26}{f:9.2f}  {f'{sf}/{bw / 1e3:g}':10}{n:6}{snr:10.1f}  {last[:19]}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--band", choices=BANDS)
+    ap.add_argument("--dwell", type=float, default=60, help="seconds per band when cycling")
+    ap.add_argument("--gain", type=float, default=50, help="receive gain, 0-76 dB (default 50)")
+    ap.add_argument("--file", type=Path, help="16-bit IQ at the band's rate (1 MS/s; lorawan 2 MS/s)")
+    ap.add_argument("--data", type=Path, default=DATA)
+    ap.add_argument("--max-mb", type=int, default=5000, help="space for saved clips")
+    ap.add_argument("--report", action="store_true")
+    a = ap.parse_args()
+    if a.report:
+        return report(a.data)
+    if a.file and not a.band:
+        ap.error("--file needs --band")
+    store = Store(a.data, a.max_mb)
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            if a.file:
+                with a.file.open("rb") as fh:
+                    print(process(read_file(fh, BANDS[a.band]["rate"]), a.band, store, pool, time.time()), "detections")
+                return
+            radio = Radio(a.gain)
+            while True:
+                for band in [a.band] if a.band else BANDS:
+                    print(f"listening: {band} {BANDS[band]['freq'] / 1e6:.3f} MHz", flush=True)
+                    process(radio.blocks(BANDS[band]["freq"], BANDS[band]["rate"], None if a.band else a.dwell),
+                            band, store, pool, time.time())
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
