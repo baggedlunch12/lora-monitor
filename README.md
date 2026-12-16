@@ -26,3 +26,7 @@ Bands are defined at the top of `monitor.py`. A signal outside them is not seen.
 Each packet adds a row to `data/detections.db` (time, frequency, SF, bandwidth, SNR, sync word,
 airtime) and a SigMF recording in `data/clips/`; the oldest recordings go once they reach 5 GB
 (`--max-mb`). The network name comes from the sync word, so it is a strong hint, not proof.
+
+## License
+
+[MIT](LICENSE)
