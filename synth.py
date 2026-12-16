@@ -27,3 +27,41 @@ def place(x, f, start, offset_hz, snr_db, bw, fs):
 
 def noise(n, rng):
     return ((rng.standard_normal(n) + 1j * rng.standard_normal(n)) / np.sqrt(2)).astype(np.complex64)
+
+
+def fsk(n, dev, baud, fs, rng):
+    bits = np.repeat(rng.choice([-1, 1], n * baud // fs + 1), fs // baud)[:n]
+    return np.exp(2j * np.pi * np.cumsum(bits * dev) / fs)
+
+
+def demo(root):
+    """Fill root with simulated signals, run through the real detector, spread over 3 hours."""
+    import contextlib
+    import shutil
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from survey import Survey
+    fs, rng = 4_000_000, np.random.default_rng(11)
+    part = root.with_name(root.name + "-partial")          # so a half-made demo is never used
+    shutil.rmtree(part, ignore_errors=True)
+    part.mkdir(parents=True)
+    kinds = [(906.0, 11, 250_000, 0x2B, 906.875), (904.6, 8, 125_000, 0x34, None),
+             (910.5, 7, 62_500, 0x12, 910.525), (916.0, 9, 100_000, 0x55, 915.3)]
+    with ThreadPoolExecutor(4) as pool, contextlib.redirect_stdout(None):
+        s = Survey(part, 500, pool, fast=True)
+        for i in range(16):
+            centre, sf, bw, sync, freq = kinds[i % 4]
+            x = noise(2 * fs, rng)
+            for j in range(int(rng.integers(1, 4))):
+                f = freq or 903.9 + 0.2 * rng.integers(0, 8)
+                place(x, frame(sf, bw, fs, sync, rng=rng, payload=int(rng.integers(12, 40))),
+                      int((0.1 + 0.6 * j) * fs), (f - centre) * 1e6, rng.uniform(4, 18), bw, fs)
+            place(x, fsk(120_000, 25_000, 50_000, fs, rng), int(0.5 * fs), 1.1e6, 16, 100_000, fs)
+            key = np.repeat(rng.choice([0, 1], 80), 2000).astype(complex)
+            place(x, key, int(1.2 * fs), -1.3e6, 25, 10_000, fs)
+            if i % 4 == 3:
+                place(x, np.ones(len(x)), 0, 0.6e6, 18, 5_000, fs)
+            s.capture(x, round(centre * 1e6), fs, time.time() - 10_800 + i * 675 + rng.uniform(0, 300))
+        s.db.close()
+    shutil.rmtree(root, ignore_errors=True)
+    part.rename(root)

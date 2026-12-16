@@ -3,7 +3,8 @@
 Detects, identifies and records LoRa transmissions in the US 902–928 MHz band with an
 Ettus USRP B205mini on a Raspberry Pi 4. It only receives. Payloads are not decoded.
 
-Status: tested on simulated signals only; not yet run with the radio attached.
+Status: everything here, including direction finding and GPS, is tested on simulated signals only; it has
+not yet been run with the radio, a GPS or a directional antenna attached.
 
     sudo apt install uhd-host python3-uhd python3-numpy python3-scipy gcc make libfftw3-dev
     sudo uhd_images_downloader -t b2xx
@@ -14,6 +15,22 @@ Status: tested on simulated signals only; not yet run with the radio attached.
     make test                        # simulated signals, no radio needed
 
 Connect a 902–928 MHz antenna to **RX2**, and the radio to a blue USB 3 port.
+
+## Sweeping wider ranges
+
+    ./survey.py                                  # all of 902–928 MHz
+    ./survey.py --range 433 --range 868 --fast   # also 2.4g, or any LOW-HIGH in MHz
+    ./survey.py --report
+
+`survey.py` listens for 2 s at each step, so unlike `monitor.py` it samples the air rather than
+hearing everything. On a Pi 4 a step takes about 15 s to process; `--fast` is much quicker but
+misses LoRa weaker than the noise. Each range needs an antenna made for it.
+
+- **LoRa**: searches every common SF and bandwidth. Packets strong enough to see are also
+  recognised with unknown settings, from the length of their repeating preamble and their width.
+- **Everything else**: each burst's frequency, width, duration and strength go in the `bursts`
+  table, with short recordings in `data/bursts/`. They are not classified yet; these recordings
+  are meant to become training data for that.
 
 | band | centre | width | looks for |
 |---|---|---|---|
@@ -26,6 +43,39 @@ Bands are defined at the top of `monitor.py`. A signal outside them is not seen.
 Each packet adds a row to `data/detections.db` (time, frequency, SF, bandwidth, SNR, sync word,
 airtime) and a SigMF recording in `data/clips/`; the oldest recordings go once they reach 5 GB
 (`--max-mb`). The network name comes from the sync word, so it is a strong hint, not proof.
+
+## Web page
+
+    ./web.py --demo   # try it with simulated signals
+    ./web.py          # this computer only, http://localhost:9393
+    ./web.py --lan    # also from other devices on your network
+
+Start and stop the monitor, browse signals, view recordings as spectrograms, and label the ones
+that are not LoRa. With `--lan`, anyone on your network can do all of that: there is no password,
+so never forward the port to the internet.
+
+## Direction finding
+
+Open **Find a signal** on the web page (`/df`; practise with `--demo`). Pick a signal, point a
+directional antenna, and measure the strength in at least four directions, better eight. The page
+works out the bearing; bearings from two or more places give a location.
+
+- `df.py` follows one signal and reports each packet's strength about half a second to a second
+  after it is received (longer for slow settings). It works for other signals too, by strength alone.
+  A Pi 4 can follow up to 500 kHz; for a wider signal that is not LoRa, follow 500 kHz inside it.
+- Strength is in dB with the receiver gain taken off. It is not calibrated to dBm.
+- The stated accuracy covers measurement scatter, not reflections, which can be far worse.
+- Compass directions are typed in; the page cannot read the phone's compass.
+
+A USB GPS (NMEA over serial) is logged while the web page runs, or with `./gps.py`. If it is not
+found by itself, use `./web.py --gps /dev/ttyUSB0`. Positions are in the `track` table and are
+matched to packets by time.
+
+## Files
+
+`lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
+with unknown settings, `web.py`, `web.html` and `df.html` are the web pages,
+`df.py` and `dfsession.py` do the direction finding, `gps.py` reads the GPS, and `synth.py` makes test signals.
 
 ## License
 

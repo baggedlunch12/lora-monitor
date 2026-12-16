@@ -37,7 +37,8 @@ DATA = Path(__file__).resolve().parent / "data"
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS detections(
  id INTEGER PRIMARY KEY, time TEXT, band TEXT, freq_hz INTEGER, sf INTEGER, bw INTEGER,
- snr_db REAL, sync INTEGER, network TEXT, verified INTEGER, airtime_ms REAL, clip TEXT)"""
+ snr_db REAL, sync INTEGER, network TEXT, verified INTEGER, airtime_ms REAL, clip TEXT,
+ power_dbfs REAL, gain REAL)"""
 
 
 def read_file(fh, fs):
@@ -77,39 +78,58 @@ class Store:
     def __init__(self, root, max_mb):
         self.clips = root / "clips"
         self.clips.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(root / "detections.db")
+        self.db = sqlite3.connect(root / "detections.db", timeout=20)
         self.db.execute(SCHEMA)
+        have = {row[1] for row in self.db.execute("PRAGMA table_info(detections)")}
+        for column in {"power_dbfs", "gain"} - have:           # databases from older versions
+            self.db.execute(f"ALTER TABLE detections ADD COLUMN {column} REAL")
         self.max_bytes = max_mb * 1_000_000
+        self.gain = None       # set by whoever opens the radio
 
-    def add(self, when, band, centre, d, y, air):
+    def add(self, when, band, centre, d, y=None, air=None):
+        """Log one packet, and keep its recording y if there is one."""
         freq, rate = round(centre + d.offset_hz), d.bw * 2
         name = f"{when:%Y%m%dT%H%M%S.%f}_{freq}_sf{d.sf}_bw{d.bw}"
-        (np.ascontiguousarray(y).astype(np.complex64)).tofile(self.clips / f"{name}.sigmf-data")
-        (self.clips / f"{name}.sigmf-meta").write_text(json.dumps({
-            "global": {"core:datatype": "cf32_le", "core:sample_rate": rate, "core:version": "1.0.0",
-                       "core:description": f"LoRa SF{d.sf} BW{d.bw} sync={d.sync} {d.network}"},
-            "captures": [{"core:sample_start": 0, "core:frequency": freq,
-                          "core:datetime": when.isoformat().replace("+00:00", "Z")}],
-            "annotations": []}))
-        self.db.execute("INSERT INTO detections VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)",
+        if y is None:
+            name = None
+        else:
+            save_clip(self.clips / name, y, rate, freq, when,
+                      f"LoRa SF{d.sf} BW{d.bw} sync={d.sync} {d.network}")
+        self.db.execute("INSERT INTO detections(time, band, freq_hz, sf, bw, snr_db, sync, network, verified, "
+                        "airtime_ms, clip, power_dbfs, gain) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (when.isoformat(), band, freq, d.sf, d.bw, round(d.snr_db, 1), d.sync,
-                         d.network, d.verified, air and round(air * 1000), name))
+                         d.network, d.verified, air and round(air * 1000), name,
+                         round(d.power_db, 1), self.gain))
         self.db.commit()
-        self.prune()
+        if name:
+            prune(self.clips, self.max_bytes)
         sync = f"0x{d.sync:02X}" if d.sync is not None else "-"
-        print(f"{when:%H:%M:%S} {freq / 1e6:9.4f} MHz  SF{d.sf:<2} BW{d.bw / 1e3:<5g} "
+        print(f"{when:%H:%M:%S} {freq / 1e6:9.4f} MHz  SF{d.sf:<2} BW{d.bw / 1e3:<5.5g} "
               f"SNR {d.snr_db:5.1f} dB  sync {sync:4}  {d.network}"
               f"{'' if d.verified else '  (unverified)'}", flush=True)
 
-    def prune(self):
-        files = sorted(self.clips.glob("*.sigmf-data"))
-        size = sum(f.stat().st_size for f in files)
-        for f in files:
-            if size <= self.max_bytes:
-                break
-            size -= f.stat().st_size
-            f.unlink()
-            f.with_suffix(".sigmf-meta").unlink(missing_ok=True)
+
+def save_clip(path, y, rate, freq, when, description):
+    """Write path.sigmf-data and path.sigmf-meta."""
+    np.ascontiguousarray(y).astype(np.complex64).tofile(f"{path}.sigmf-data")
+    Path(f"{path}.sigmf-meta").write_text(json.dumps({
+        "global": {"core:datatype": "cf32_le", "core:sample_rate": rate, "core:version": "1.0.0",
+                   "core:description": description},
+        "captures": [{"core:sample_start": 0, "core:frequency": freq,
+                      "core:datetime": when.isoformat().replace("+00:00", "Z")}],
+        "annotations": []}))
+
+
+def prune(folder, max_bytes):
+    """Delete the oldest clips until the folder fits."""
+    files = sorted(folder.glob("*.sigmf-data"))
+    size = sum(f.stat().st_size for f in files)
+    for f in files:
+        if size <= max_bytes:
+            break
+        size -= f.stat().st_size
+        f.unlink()
+        f.with_suffix(".sigmf-meta").unlink(missing_ok=True)
 
 
 def process(blocks, band, store, pool, t0):
@@ -157,9 +177,9 @@ class Radio:
         self.usrp.set_rx_gain(gain)
         self.rx = None
 
-    def blocks(self, freq, fs, seconds=None):
+    def blocks(self, freq, fs, seconds=None, hop_s=HOP_S):
         """Yield blocks tuned to freq. On overload, lose whole blocks instead of stalling."""
-        types, hop = self.uhd.types, HOP_S * fs
+        types, hop = self.uhd.types, round(hop_s * fs)
         self.rx = None             # release the old stream before changing the rate
         self.usrp.set_rx_rate(fs)
         if abs(self.usrp.get_rx_rate() - fs) > 1:
@@ -179,7 +199,7 @@ class Radio:
             cmd = types.StreamCMD(types.StreamMode.start_cont)
             cmd.stream_now = True
             self.rx.issue_stream_cmd(cmd)
-            missed, left = 0, seconds and max(1, round(seconds / HOP_S))
+            missed, left = 0, seconds and max(1, round(seconds / hop_s))
             try:
                 while not stop.is_set() and left != 0:
                     block, n, ok = np.empty((1, hop), np.complex64), 0, True
@@ -204,7 +224,7 @@ class Radio:
                         missed += 1
                         ok = False
                     if not ok:
-                        print("warning: overload, lost 2 s", file=sys.stderr)
+                        print(f"warning: overload, lost {hop_s:g} s", file=sys.stderr)
             except Exception as e:
                 q.put(e)
             finally:
@@ -229,7 +249,7 @@ class Radio:
 def report(root):
     if not (root / "detections.db").exists():
         sys.exit("Nothing collected yet.")
-    db = sqlite3.connect(root / "detections.db")
+    db = sqlite3.connect(root / "detections.db", timeout=20)
     print(f"{'network':26}{'MHz':>9}  {'SF/BW':10}{'count':>6}{'best SNR':>10}  last seen (UTC)")
     for net, f, sf, bw, n, snr, last in db.execute(
             "SELECT network, round(freq_hz/1e6,2), sf, bw, count(*), max(snr_db), max(time) "
@@ -258,7 +278,7 @@ def main():
                 with a.file.open("rb") as fh:
                     print(process(read_file(fh, BANDS[a.band]["rate"]), a.band, store, pool, time.time()), "detections")
                 return
-            radio = Radio(a.gain)
+            radio, store.gain = Radio(a.gain), a.gain
             while True:
                 for band in [a.band] if a.band else BANDS:
                     print(f"listening: {band} {BANDS[band]['freq'] / 1e6:.3f} MHz", flush=True)

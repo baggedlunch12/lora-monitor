@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoRa monitor</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --border: rgba(11,11,11,.10); --s1: #257de0; --s2: #f47230; --s3: #00b894; --s0: #8a8a8a;
+  --good: #0aac23; --warn: #fbb315; --bad: #dc3c3d; --accent: #2370cd;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --border: rgba(255,255,255,.10); --s1: #338ced; --s2: #e76624; --s3: #00a888; --s0: #7d7d7d; --accent: #2370cd;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
+main > * { min-width: 0; }
+h1 { font-size: 20px; margin: 0; } h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; }
+.row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+header.row { align-items: center; justify-content: space-between; }
+.status { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--ink2); font-size: 14px; }
+.status b { font-weight: 500; color: var(--ink); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--s0); }
+.dot.good { background: var(--good); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+label.f { display: grid; gap: 4px; font-size: 13px; color: var(--ink2); }
+select, input, button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 7px 10px; min-height: 38px; }
+input[type=number] { width: 80px; } input[type=checkbox] { min-height: 0; width: 17px; height: 17px; margin: 0; }
+label.c { display: flex; align-items: center; gap: 7px; min-height: 38px; }
+button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+.note { color: var(--ink2); font-size: 14px; margin: 10px 0 0; } .note:empty { display: none; }
+.banner { border-left: 4px solid var(--warn); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.tile span { color: var(--ink2); font-size: 13px; display: block; } .tile strong { font-size: 28px; font-weight: 600; line-height: 1.25; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink2); margin-bottom: 6px; }
+#plot { position: relative; } #plot svg { display: block; width: 100%; height: 300px; }
+#plot text { fill: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
+#tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 7px 10px; font-size: 13px; white-space: nowrap; z-index: 2; }
+#tip b { display: block; } #tip span { color: var(--ink2); }
+.scroll { overflow: auto; max-height: 420px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 14px; }
+th { text-align: left; color: var(--ink2); font-weight: 500; font-size: 13px; position: sticky; top: 0; background: var(--surface); z-index: 1; }
+th, td { padding: 6px 14px 6px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th.n, td.n { text-align: right; }
+td select { padding: 2px 6px; min-height: 30px; } td button { padding: 2px 10px; min-height: 30px; }
+.empty { color: var(--ink2); padding: 22px 0; text-align: center; }
+details summary { cursor: pointer; color: var(--ink2); font-size: 14px; }
+pre { overflow: auto; max-height: 240px; font-size: 12.5px; margin: 10px 0 0; white-space: pre-wrap; }
+dialog { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--ink); width: min(820px, calc(100vw - 24px)); padding: 18px; }
+dialog::backdrop { background: rgba(0,0,0,.45); }
+.spec { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; font-size: 12px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.spec canvas { width: 100%; height: 280px; border: 1px solid var(--grid); image-rendering: pixelated; }
+.spec .y { display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
+.spec .x { grid-column: 2; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+<main>
+  <header class="row">
+    <h1>LoRa monitor <a href="/df" style="font-size:14px;font-weight:400;margin-left:10px;color:var(--s1)">Find a signal</a></h1>
+    <div class="status" id="status" role="status"></div>
+  </header>
+  <div class="card banner" id="demo" hidden>These are simulated signals, not real ones. Run <code>./web.py</code> without <code>--demo</code> to use the radio.</div>
+
+  <section class="card" aria-label="Controls">
+    <form class="row" id="controls">
+      <label class="f">What to do
+        <select id="mode"><option value="survey">Sweep a range</option><option value="monitor">Listen to one band nonstop</option></select></label>
+      <label class="f" data-for="survey">Range <select id="range"></select></label>
+      <label class="f" data-for="survey" id="customBox" hidden>MHz, low-high <input id="custom" placeholder="420-450" size="10"></label>
+      <label class="c" data-for="survey"><input type="checkbox" id="fast" checked> Fast (misses the weakest LoRa)</label>
+      <label class="f" data-for="monitor" hidden>Band <select id="band"></select></label>
+      <label class="f">Gain, dB <input type="number" id="gain" min="0" max="76" value="50"></label>
+      <button class="primary" id="go">Start</button>
+    </form>
+    <p class="note" id="message" role="alert"></p>
+    <details style="margin-top:12px"><summary>Activity log</summary><pre id="log">Nothing yet.</pre></details>
+  </section>
+
+  <div class="row" aria-label="Filters">
+    <label class="f">Time <select id="hours"><option value="1">Last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="0">Everything</option></select></label>
+    <label class="f">Frequencies <select id="group"></select></label>
+    <label class="f">Network <select id="network"></select></label>
+  </div>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section class="card">
+    <h2>LoRa packets by time and frequency</h2>
+    <div class="legend" id="legend"></div>
+    <div id="plot"><div id="tip" hidden></div></div>
+  </section>
+
+  <section class="card">
+    <h2>LoRa packets</h2>
+    <div class="scroll"><table id="lora"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Other signals</h2>
+    <p class="note" style="margin:0 0 10px">Open a recording, then say what it is. Your labels will train the signal classifier. <span id="labelled"></span></p>
+    <div class="scroll"><table id="bursts"></table></div>
+  </section>
+</main>
+
+<dialog id="detail" aria-labelledby="detailTitle">
+  <div class="row" style="justify-content:space-between;align-items:center"><h2 id="detailTitle" style="margin:0"></h2><button id="close">Close</button></div>
+  <p class="note" id="detailText"></p>
+  <div class="spec" id="spec" style="margin-top:12px"><div class="y" id="specY"></div><canvas id="canvas" role="img" aria-label="Spectrogram: frequency over time"></canvas><div class="x" id="specX"></div></div>
+  <div class="row" id="labelBox" style="margin-top:14px"><label class="f">What is it? <select id="detailLabel"></select></label><button id="next">Next unlabelled</button></div>
+  <p style="margin:14px 0 0"><a id="find" style="color:var(--s1)">Find where this comes from</a></p>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const svg = (tag, attrs, text) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+const NETS = [["Meshtastic", "--s1"], ["LoRaWAN (public)", "--s2"], ["private LoRa / MeshCore", "--s3"], ["unknown", "--s0"]];
+const color = net => `var(${(NETS.find(n => n[0] === net) || NETS[3])[1]})`;
+const GROUPS = [["Below 420 MHz", 0, 420], ["420–450 MHz", 420, 450], ["450–860 MHz", 450, 860], ["860–880 MHz", 860, 880], ["902–928 MHz", 902, 928], ["2.4 GHz", 2390, 2500]];
+const groupOf = hz => { const m = hz / 1e6, g = GROUPS.find(g => m >= g[1] && m <= g[2]); return g ? g[0] : "Other"; };
+const mhz = hz => (hz / 1e6).toFixed(3), khz = hz => +(hz / 1e3).toPrecision(4);
+const clock = t => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const ago = t => { const s = Math.max(0, (Date.now() - new Date(t)) / 1000); return s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
+let status = null, data = null, shown = null, groupChosen = false;
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function fill(select, options, keep = select.value) {
+  const same = select.options.length === options.length && options.every((o, i) => select.options[i].value === o[0] && select.options[i].text === o[1]);
+  if (same) return;
+  select.replaceChildren(...options.map(([v, t]) => new Option(t, v)));
+  if (options.some(o => o[0] === keep)) select.value = keep;
+}
+
+async function loadStatus() {
+  let s;
+  try { s = await api("/api/status"); }
+  catch { $("status").replaceChildren(el("span", {}, el("i", { className: "dot bad" }), "Can't reach the Pi")); return; }
+  if (!status) {
+    fill($("range"), [...Object.entries(s.ranges).map(([k, r]) => [k, `${r[0]}–${r[1]} MHz`]), ["custom", "Other…"]], "915");
+    $("range").value = "915";
+    fill($("band"), [["", "All in turn"], ...Object.entries(s.bands).map(([k, f]) => [k, `${k}, ${mhz(f)} MHz`])]);
+    fill($("detailLabel"), [["", "Not labelled"], ...s.labels.map(l => [l, l])]);
+  }
+  status = s;
+  $("demo").hidden = !s.demo;
+  const item = (cls, text) => el("span", {}, el("i", { className: "dot " + cls }), text);
+  const hot = s.temp_c >= 80;
+  $("status").replaceChildren(
+    item(s.running ? "good" : "", s.running ? `Running: ${s.mode}` : "Stopped"),
+    item(s.radio ? "good" : "warn", s.radio ? "Radio connected" : "No radio on USB"),
+    ...(s.temp_c ? [item(hot ? "bad" : "good", `Pi ${Math.round(s.temp_c)} °C${hot ? ", too hot" : ""}`)] : []),
+    el("span", {}, `${Math.round(s.free_gb)} GB free`));
+  $("go").textContent = s.running ? "Stop" : "Start";
+  $("go").classList.toggle("primary", !s.running);
+  $("go").disabled = s.demo;
+  for (const e of $("controls").querySelectorAll("select, input")) e.disabled = s.running || s.demo;
+  if (s.log.length) $("log").textContent = s.log.join("\n");
+}
+
+async function loadData() {
+  try { data = await api("/api/data?hours=" + $("hours").value); } catch { return; }
+  render();
+}
+
+function render() {
+  const counts = {};
+  for (const p of data.lora) counts[groupOf(p.freq_hz)] = (counts[groupOf(p.freq_hz)] || 0) + 1000;
+  for (const b of data.bursts) counts[groupOf(b.freq_hz)] = (counts[groupOf(b.freq_hz)] || 0) + 1;
+  const groups = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  fill($("group"), [["", "All"], ...groups.map(g => [g, g])]);
+  if (!groupChosen && groups.length) $("group").value = groups[0];   // one range at a time reads best
+  fill($("network"), [["", "All"], ...NETS.map(n => [n[0], n[0]])]);
+  const g = $("group").value, net = $("network").value;
+  const lora = data.lora.filter(p => (!g || groupOf(p.freq_hz) === g) && (!net || p.network === net));
+  const bursts = data.bursts.filter(b => !g || groupOf(b.freq_hz) === g);
+  tiles(lora, bursts, g || net); plot(lora); tables(lora, bursts);
+  const done = data.labels.filter(l => l.label !== "lora");
+  $("labelled").textContent = done.length ? "So far: " + done.map(l => `${l.n} ${l.label}`).join(", ") + "." : "";
+}
+
+function tiles(lora, bursts, filtered) {
+  const total = (list, all) => !filtered ? all.toLocaleString() : list.length.toLocaleString();
+  const best = lora.reduce((m, p) => Math.max(m, p.snr_db), -Infinity);
+  const channels = new Set(lora.map(p => `${Math.round(p.freq_hz / 25e3)}/${p.sf}/${Math.round(p.bw / 1e3)}`)).size;
+  $("tiles").replaceChildren(...[
+    ["LoRa packets", total(lora, data.lora_total)], ["Distinct LoRa channels", channels || "–"],
+    ["Strongest LoRa, SNR", lora.length ? `${best.toFixed(1)} dB` : "–"],
+    ["Last LoRa packet", lora.length ? ago(lora[0].time) : "–"], ["Other signals", total(bursts, data.burst_total)]
+  ].map(([k, v]) => el("div", { className: "card tile" }, el("span", {}, k), el("strong", {}, v))));
+}
+
+function ticks(lo, hi, n) {
+  const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) out.push(v);
+  return [out, Math.max(0, -Math.floor(Math.log10(step) + 1e-9))];
+}
+function plot(lora) {
+  const box = $("plot"), tip = $("tip");
+  box.querySelectorAll("svg, .empty").forEach(e => e.remove()); tip.hidden = true;
+  const present = NETS.filter(n => lora.some(p => p.network === n[0]));
+  $("legend").replaceChildren(...present.map(n => { const d = el("i", { className: "dot" }); d.style.background = `var(${n[1]})`; return el("span", {}, d, n[0]); }));
+  if (!lora.length) { box.prepend(el("div", { className: "empty" }, "No LoRa packets for these filters yet.")); return; }
+  const W = box.clientWidth, H = 300, L = 62, R = 14, T = 24, B = 28;
+  const times = lora.map(p => +new Date(p.time)), freqs = lora.map(p => p.freq_hz / 1e6);
+  const min = a => a.reduce((x, y) => Math.min(x, y)), max = a => a.reduce((x, y) => Math.max(x, y));
+  let t0 = min(times), t1 = max(times), f0 = min(freqs), f1 = max(freqs);
+  const tp = Math.max((t1 - t0) * .03, 30e3), fp = Math.max((f1 - f0) * .08, .25); t0 -= tp; t1 += tp; f0 -= fp; f1 += fp;
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = f => H - B - (f - f0) / (f1 - f0) * (H - T - B);
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "LoRa packets by time and frequency; the same data is in the table below" });
+  const [ft, places] = ticks(f0, f1, 5);
+  for (const f of ft) { s.append(svg("line", { x1: L, x2: W - R, y1: y(f), y2: y(f), stroke: "var(--grid)" }), svg("text", { x: L - 8, y: y(f) + 4, "text-anchor": "end" }, f.toFixed(places))); }
+  s.append(svg("line", { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: "var(--axis)" }), svg("text", { x: L - 8, y: 12, "text-anchor": "end" }, "MHz"));
+  const n = Math.max(2, Math.min(6, Math.floor(W / 150))), days = t1 - t0 > 864e5;
+  for (let i = 0; i < n; i++) {
+    const t = t0 + (t1 - t0) * (i + .5) / n;
+    s.append(svg("text", { x: x(t), y: H - B + 18, "text-anchor": "middle" }, new Date(t).toLocaleString([], days ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" })));
+  }
+  const pts = lora.map((p, i) => ({ p, x: x(times[i]), y: y(freqs[i]) }));
+  for (const q of [...pts].reverse()) s.append(svg("circle", { cx: q.x, cy: q.y, r: 5, fill: color(q.p.network), stroke: "var(--surface)", "stroke-width": 2 }));
+  const ring = svg("circle", { r: 8, fill: "none", stroke: "var(--ink)", "stroke-width": 1.5, visibility: "hidden" }); s.append(ring);
+  const near = e => { const r = s.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top; let best = null, d = 30 ** 2; for (const q of pts) { const k = (q.x - mx) ** 2 + (q.y - my) ** 2; if (k < d) { d = k; best = q; } } return best; };
+  s.addEventListener("pointermove", e => {
+    const q = near(e); tip.hidden = !q; ring.setAttribute("visibility", q ? "visible" : "hidden"); s.style.cursor = q ? "pointer" : "";
+    if (!q) return;
+    ring.setAttribute("cx", q.x); ring.setAttribute("cy", q.y);
+    tip.replaceChildren(el("b", {}, `${mhz(q.p.freq_hz)} MHz`), el("span", {}, q.p.network), el("br"), el("span", {}, `SF${q.p.sf}, ${khz(q.p.bw)} kHz, SNR ${q.p.snr_db.toFixed(1)} dB`), el("br"), el("span", {}, clock(q.p.time)));
+    tip.style.left = Math.max(0, Math.min(q.x + 14, W - tip.offsetWidth - 4)) + "px"; tip.style.top = Math.max(0, q.y - tip.offsetHeight - 12) + "px";
+  });
+  s.addEventListener("pointerleave", () => { tip.hidden = true; ring.setAttribute("visibility", "hidden"); });
+  s.addEventListener("click", e => { const q = near(e); if (q) open("lora", q.p); });
+  box.prepend(s);
+}
+
+function table(id, heads, rows, empty) {
+  const t = $(id);
+  if (t.contains(document.activeElement)) return;          // don't pull a control out from under the user
+  if (!rows.length) { t.replaceChildren(el("tbody", {}, el("tr", {}, el("td", { className: "empty" }, empty)))); return; }
+  t.replaceChildren(el("thead", {}, el("tr", {}, ...heads.map(([h, n]) => el("th", { className: n ? "n" : "", scope: "col" }, h)))),
+    el("tbody", {}, ...rows.map(r => el("tr", {}, ...r.map((c, i) => el("td", { className: heads[i][1] ? "n" : "" }, c ?? "–"))))));
+}
+function tables(lora, bursts) {
+  const view = (kind, row) => el("button", { type: "button", onclick: () => open(kind, row) }, "View");
+  table("lora", [["Time"], ["MHz", 1], ["Network"], ["SF", 1], ["kHz", 1], ["SNR, dB", 1], ["Airtime, ms", 1], ["Sync word"], [""]],
+    lora.slice(0, 300).map(p => { const d = el("i", { className: "dot" }); d.style.background = color(p.network);
+      return [clock(p.time), mhz(p.freq_hz), el("span", {}, d, p.network), p.sf, khz(p.bw), p.snr_db.toFixed(1), p.airtime_ms == null ? null : Math.round(p.airtime_ms), p.sync == null ? null : "0x" + p.sync.toString(16).toUpperCase().padStart(2, "0"), view("lora", p)]; }),
+    "No LoRa packets for these filters yet.");
+  table("bursts", [["Time"], ["MHz", 1], ["Width, kHz", 1], ["Length, ms", 1], ["SNR, dB", 1], ["Label"], [""]],
+    bursts.slice(0, 300).map(b => [clock(b.time), mhz(b.freq_hz), khz(b.bw_hz), b.continuous ? "always on" : b.duration_ms.toFixed(1), b.snr_db.toFixed(1), b.label, b.recorded ? view("burst", b) : "not kept"]),
+    "No other signals for these filters yet. Only sweeps record them.");
+}
+
+async function open(kind, row) {
+  shown = { kind, row };
+  $("detailTitle").textContent = kind === "lora" ? `${row.network}, ${mhz(row.freq_hz)} MHz` : `Signal at ${mhz(row.freq_hz)} MHz`;
+  $("detailText").textContent = kind === "lora" ? `${clock(row.time)}. SF${row.sf}, ${khz(row.bw)} kHz, SNR ${row.snr_db.toFixed(1)} dB.` : `${clock(row.time)}. ${khz(row.bw_hz)} kHz wide, ${row.continuous ? "always on" : row.duration_ms.toFixed(1) + " ms long"}, SNR ${row.snr_db.toFixed(1)} dB.`;
+  $("labelBox").hidden = kind === "lora"; $("labelBox").style.display = kind === "lora" ? "none" : "";
+  $("detailLabel").value = row.label || "";
+  $("find").href = "/df?" + new URLSearchParams(kind === "lora" ? { freq: mhz(row.freq_hz), bw: khz(row.bw), sf: row.sf } : { freq: mhz(row.freq_hz), bw: Math.max(5, Math.min(500, khz(row.bw_hz))) });
+  $("spec").style.visibility = "hidden";
+  if (!$("detail").open) $("detail").showModal();
+  let s;
+  try { s = await api(`/api/spectrogram?kind=${kind}&id=${row.id}`); }
+  catch (e) { $("detailText").textContent += ` ${e.message === "no recording kept" ? "The recording is no longer kept." : e.message}`; return; }
+  if (shown.row !== row) return;
+  const c = $("canvas"), ctx = c.getContext("2d"), raw = atob(s.pixels); c.width = s.width; c.height = s.height;
+  const img = ctx.createImageData(s.width, s.height), dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const ramp = dark ? [[25,25,25],[14,61,126],[37,125,224],[204,227,253]] : [[255,255,255],[182,213,248],[37,125,224],[14,61,126]];
+  for (let i = 0; i < raw.length; i++) {
+    const v = raw.charCodeAt(i) / 255 * 3, k = Math.min(2, Math.floor(v)), f = v - k;
+    for (let j = 0; j < 3; j++) img.data[4 * i + j] = ramp[k][j] + (ramp[k + 1][j] - ramp[k][j]) * f;
+    img.data[4 * i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const lab = f => el("span", {}, (f / 1e6).toFixed(3));
+  $("specY").replaceChildren(lab(s.freq_hz + s.span_hz / 2), lab(s.freq_hz), lab(s.freq_hz - s.span_hz / 2));
+  $("specX").replaceChildren(el("span", {}, "0 ms"), el("span", {}, `Frequency in MHz over time; stronger parts stand out more (${s.range_db} dB range)`), el("span", {}, `${s.ms.toFixed(0)} ms`));
+  $("spec").style.visibility = "";
+}
+
+$("detailLabel").onchange = async e => {
+  const { row } = shown, label = e.target.value || null;
+  try { await api("/api/label", { id: row.id, label }); row.label = label; loadData(); }
+  catch (err) { e.target.value = row.label || ""; $("detailText").textContent = "Couldn't save the label: " + err.message; }
+};
+$("next").onclick = () => {
+  const g = $("group").value, b = data.bursts.find(b => b.recorded && !b.label && b.id !== shown.row.id && (!g || groupOf(b.freq_hz) === g));
+  if (b) open("burst", b); else $("detailText").textContent = "Every recording shown here has a label.";
+};
+$("close").onclick = () => $("detail").close();
+$("mode").onchange = () => { for (const e of document.querySelectorAll("[data-for]")) { e.hidden = e.dataset.for !== $("mode").value; e.style.display = e.hidden ? "none" : ""; } custom(); };
+const custom = () => { const on = $("mode").value === "survey" && $("range").value === "custom"; $("customBox").hidden = !on; $("customBox").style.display = on ? "" : "none"; };
+$("range").onchange = custom;
+$("controls").onsubmit = async e => {
+  e.preventDefault(); $("message").textContent = ""; $("go").disabled = true;
+  try {
+    if (status.running) await api("/api/stop", {});
+    else {
+      await api("/api/start", { mode: $("mode").value, band: $("band").value, range: $("range").value === "custom" ? $("custom").value : $("range").value, fast: $("fast").checked, gain: $("gain").value });
+      await new Promise(r => setTimeout(r, 2500)); await loadStatus();
+      if (!status.running) $("message").textContent = status.log.find(l => /could not|error|cannot/i.test(l)) ? "It stopped right away. " + (status.radio ? "See the activity log." : "The Pi can't see the radio: check it is in a blue USB 3 port.") : "It has already finished. See the activity log.";
+    }
+  } catch (err) { $("message").textContent = err.message; }
+  $("go").disabled = false; loadStatus();
+};
+$("hours").onchange = loadData; $("network").onchange = render; $("group").onchange = () => { groupChosen = true; render(); };
+let w = innerWidth; addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; if (data) render(); } });
+$("mode").onchange(); loadStatus(); loadData();
+setInterval(() => { if (!document.hidden) loadStatus(); }, 3000);
+setInterval(() => { if (!document.hidden && !$("detail").open && $("tip").hidden) loadData(); }, 6000);
+</script>
+</body>
+</html>

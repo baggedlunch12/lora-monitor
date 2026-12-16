@@ -37,7 +37,9 @@ class Detection:
     bw: int
     snr_db: float        # in-band
     score: float
-    noise: float = 0.0   # noise power per input sample
+    noise: float = 0.0   # noise power per input sample, near the channel
+    floor: float = 0.0   # the same for the quietest part of the band
+    power_db: float = 0.0   # received power relative to the converter's full scale
     sync: int | None = None
     verified: bool = False   # sync word followed by the LoRa down-chirps
 
@@ -100,7 +102,8 @@ def detect(x, sf, bw, fs):
             f -= fs
         found.append(Detection(int((r + tau) * n), f, sf, bw,
                                10 * np.log10(strength / chips), strength,
-                               noise=float(level[rows, c // seg].mean()) / n))
+                               noise=float(level[rows, c // seg].mean()) / n,
+                               floor=float(level[rows].min(axis=1).mean()) / n))
     return found
 
 
@@ -121,7 +124,8 @@ def identify(x, det, fs):
     k = len(seg) // n
     if k < 8:
         return det
-    y = channelize(fft(seg[: k * n]), det.offset_hz, fs, det.bw).reshape(k, chips)
+    spectrum = fft(seg[: k * n])
+    y = channelize(spectrum, det.offset_hz, fs, det.bw).reshape(k, chips)
     ref = upchirp(det.sf, det.bw, det.bw)
     up = np.abs(fft(y * ref.conj(), axis=1))
     down = np.abs(fft(y * ref, axis=1))
@@ -137,14 +141,25 @@ def identify(x, det, fs):
         hi, lo = (dev[j] % chips) / 8, (dev[j + 1] % chips) / 8
         if abs(hi - round(hi)) > 0.26 or abs(lo - round(lo)) > 0.26 or max(hi, lo) > 15.3:
             continue
-        det.sync = round(hi) << 4 | round(lo)
-        det.verified = True
+        # Up- and down-chirps shift oppositely with timing and equally with frequency.
         cfo = (base + int(down[j + 2].argmax())) % chips
         cfo = (cfo - chips if cfo > chips // 2 else cfo) / 2
-        det.offset_hz += cfo * det.bw / chips
+        late = round((cfo - base + chips / 2) % chips - chips / 2)
+        # Cut the channel again at the right frequency, or one edge of the chirps is lost.
+        flat = channelize(spectrum, det.offset_hz + cfo * det.bw / chips, fs, det.bw)
+        lead = flat[chips + late : j * chips + late].reshape(j - 1, chips)
         # Zero padding measures the tone between bins, which the detector cannot.
-        tone = np.abs(fft(y[1:j] * ref.conj(), 8 * chips, axis=1)).max(1) / chips
-        det.snr_db = float(10 * np.log10((tone**2).mean() / (det.noise * det.bw / fs)))
+        tone = np.abs(fft(lead * ref.conj(), 8 * chips, axis=1)).max(1) / chips
+        power = float((tone**2).mean())
+        # Real LoRa puts nearly all its energy in that tone; look-alikes only a little.
+        excess = float((np.abs(lead) ** 2).mean()) - 1.3 * det.floor * det.bw / fs
+        snr = 10 * np.log10(power / (det.noise * det.bw / fs))
+        if power < 0.4 * excess or snr < 7 - 2.5 * det.sf:      # 3 dB under the chips' limit
+            continue
+        det.sync = round(hi) << 4 | round(lo)
+        det.verified, det.snr_db, det.power_db = True, float(snr), float(10 * np.log10(power))
+        det.offset_hz += cfo * det.bw / chips
+        det.sample += round(late * fs / det.bw)
         break
     return det
 
@@ -157,13 +172,15 @@ def scan(x, presets, fs, limit=None, pool=None, recent=()):
     end = len(x) if limit is None else limit
 
     def one(job):
-        (sf, bw), part = job
+        (sf, bw), part, parts = job
         n = int(2**sf * fs / bw)
         a, b = part * end // parts // n * n, (part + 1) * end // parts
         found = detect(x[a : b + 24 * n], sf, bw, fs)
         return [identify(x, replace(d, sample=d.sample + a), fs) for d in found]
-    parts = 4 if pool else 1       # short jobs keep all cores busy to the end
-    jobs = [(p, i) for i in range(parts) for p in presets]
+
+    def split(sf, bw):             # short jobs keep all cores busy to the end
+        return 4 if pool and end > 96 * 2**sf * fs / bw else 1
+    jobs = [(p, i, split(*p)) for p in presets for i in range(split(*p))]
     found = [d for ds in (pool.map(one, jobs) if pool else map(one, jobs)) for d in ds]
     found = [d for d in found if d.verified and (limit is None or d.sample < limit)]
     found.sort(key=lambda d: -d.score)

@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Follow one signal with little delay, for direction finding. Normally started by the web page.
+
+  ./df.py --freq 906.875 --bw 250 --sf 11     LoRa: reports each packet's strength
+  ./df.py --freq 433.92 --bw 50               anything else: strength only
+
+Prints one line of JSON (after @) per half second. Strength is in dB with the receiver gain
+taken off, so it can be compared across gain settings, but it is not calibrated to dBm.
+"""
+import argparse
+import json
+import math
+import queue
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+import numpy as np
+from scipy.fft import fft
+from lora_dsp import channelize, detect, identify
+from monitor import DATA, Radio, Store
+
+HOP = 0.5
+MAX_KHZ = 500         # as wide as a Pi 4 can follow without falling behind
+
+
+def plan(bw):
+    """Sample rate, and how far off-centre to put the signal, away from the radio's own carrier."""
+    fs = 1_000_000 if bw <= 250_000 else 2_000_000
+    return fs, round(0.75 * bw + 20_000)
+
+
+class Finder:
+    """Cuts one channel out of the incoming samples, a block at a time, and watches it."""
+    BEFORE, AFTER = 0.008, 0.002                       # seconds of overlap that hide the filter's edges
+    SLICE = 0.05                                       # short enough to stay in the Pi's cache
+
+    def __init__(self, bw, sf=None):
+        self.bw, self.sf = bw, sf
+        self.fs, self.offset = plan(bw)
+        self.symbol = 2**sf / bw if sf else 0
+        # A round rate keeps block lengths whole; LoRa then gets exactly 4x its bandwidth.
+        self.rate = min(self.fs, math.ceil((4 * bw if sf else bw) / 10_000) * 10_000)
+        self.keep = math.ceil((HOP + 40 * self.symbol) * self.rate)
+        self.pool = ThreadPoolExecutor(4)
+        self.packets = []
+        self.clear()
+
+    def clear(self):
+        self.tail = np.zeros(round((self.BEFORE + self.AFTER) * self.fs), np.complex64)
+        self.buf, self.count = np.empty(0, np.complex64), 0
+
+    def cut(self, block):
+        """Returns the channel's new samples, and its power in steps of SLICE/2."""
+        x = np.concatenate([self.tail, block])
+        hop = round(self.SLICE * self.fs)
+        n = hop + len(self.tail)
+        bin_ = round(self.offset / self.fs * n)
+        first, size = round(self.BEFORE * self.rate), round(self.SLICE * self.rate)
+
+        def one(a):
+            spectrum = fft(x[a : a + n])
+            narrow = np.abs(channelize(spectrum, bin_ * self.fs / n, self.fs, self.bw)) ** 2
+            skip = round(len(narrow) * self.BEFORE / (n / self.fs))
+            halves = np.array_split(narrow[skip : skip + round(self.SLICE * self.bw)], 2)
+            power = [h.mean() for h in halves]
+            if not self.sf:
+                return np.empty(0), power              # only the strength is wanted
+            y = channelize(spectrum, bin_ * self.fs / n, self.fs, self.rate)
+            turn = np.exp(-2j * np.pi * (bin_ * (self.count + a) % n) / n)      # keeps phase across slices
+            return y[first : first + size] * np.complex64(turn), power
+        parts = list(self.pool.map(one, range(0, len(block), hop)))
+        self.count += len(block)
+        self.tail = x[-len(self.tail) :]
+        return (np.concatenate([y for y, _ in parts]).astype(np.complex64),
+                np.array([p for _, both in parts for p in both]) + 1e-15)
+
+    def feed(self, block, now):
+        """block: the newest samples, ending at time now. Returns (event, new packets)."""
+        new, p = self.cut(block)
+        self.buf = np.concatenate([self.buf, new])[-self.keep :]
+        event = {"t": now, "level": round(float(10 * np.log10(p.mean())), 1),
+                 "peak": round(float(10 * np.log10(p.max())), 1),
+                 "clipped": bool(np.abs(block.view(np.float32)).max() > 0.95)}
+        return event, self.search(now - self.AFTER) if self.sf else []
+
+    def search(self, end):
+        n, z, rate = len(self.buf), self.buf, 4 * self.bw
+        start = end - n / self.rate
+        if rate != self.rate:
+            z = channelize(fft(z), 0, self.rate, rate).astype(np.complex64)
+        new = []
+        for d in detect(z, self.sf, self.bw, rate):
+            d = identify(z, d, rate)
+            t = start + d.sample / len(z) * n / self.rate
+            if not d.verified or abs(d.offset_hz) > 0.4 * self.bw:
+                continue
+            if any(abs(t - old) < 20 * self.symbol for old in self.packets):
+                continue
+            self.packets = [*self.packets[-50:], t]
+            d.time = t
+            new.append(d)
+        return new
+
+
+def pattern(angle):
+    """Typical small Yagi, in dB: 65 degrees wide, 15 dB front to back."""
+    off = (np.asarray(angle) + 180) % 360 - 180
+    return np.maximum(-12 * (off / 65.0) ** 2, -15)
+
+
+def fit_bearing(directions, strengths):
+    """Direction of the signal from strengths measured while pointing different ways.
+
+    Returns {"bearing", "spread"} in degrees, or {"reason"} saying what is missing.
+    """
+    a, s = np.asarray(directions, float), np.asarray(strengths, float)
+    distinct = np.unique(np.round(a / 10) % 36)
+    if len(distinct) < 4:
+        return {"reason": f"Measure {4 - len(distinct)} more direction{'s' if len(distinct) < 3 else ''}."}
+    gaps = np.diff(np.append(np.sort(a % 360), np.sort(a % 360)[0] + 360))
+    if gaps.max() > 150:
+        return {"reason": "Measure on the other side too, so all directions are covered."}
+    if s.max() - s.min() < 5:
+        return {"reason": "Every direction is about as strong. Move away from reflections or lower the gain."}
+    misfit, scale = np.empty(360), np.empty(360)
+    for b in range(360):
+        g = pattern(a - b)
+        dev = g - g.mean()
+        k = float(np.clip((dev @ (s - s.mean())) / max(dev @ dev, 1e-9), 0, 1.6))
+        misfit[b] = ((s - s.mean() - k * dev) ** 2).sum()
+        scale[b] = k
+    best = int(misfit.argmin())
+    sigma2 = max(misfit[best] / max(1, len(a) - 3), 1.5**2)
+    likely = np.nonzero(misfit < misfit[best] + sigma2)[0]
+    off = (likely - best + 180) % 360 - 180
+    spread = max(5.0, float(off.max() - off.min()) / 2)
+    if spread > 40 or scale[best] < 0.25:
+        return {"reason": "No clear direction yet. Measure more directions around the strongest one."}
+    return {"bearing": float((best + (off.max() + off.min()) / 2) % 360), "spread": round(spread)}
+
+
+def locate(bearings):
+    """Where bearings cross. Each is (lat, lon, bearing, spread). Returns lat/lon/radius_m or a reason."""
+    if len(bearings) < 2:
+        return {"reason": "Take a bearing from a second place to get a location."}
+    lat0, lon0 = np.mean([b[0] for b in bearings]), np.mean([b[1] for b in bearings])
+    east = 111_320 * math.cos(math.radians(lat0))
+    at = np.array([[(b[1] - lon0) * east, (b[0] - lat0) * 111_320] for b in bearings])
+    ang = np.radians([b[2] for b in bearings])
+    ahead = np.column_stack([np.sin(ang), np.cos(ang)])
+    side = np.column_stack([np.cos(ang), -np.sin(ang)])
+    cross = np.abs(ahead[:, None, 0] * ahead[None, :, 1] - ahead[:, None, 1] * ahead[None, :, 0]).max()
+    if cross < math.sin(math.radians(20)):
+        return {"reason": "The bearings are nearly parallel. Take one from further to the side."}
+    spread, weight = np.radians([b[3] for b in bearings]), np.ones(len(bearings))
+    for _ in range(20):
+        m = (side * weight[:, None] ** 2).T @ side
+        p = np.linalg.solve(m, (side * weight[:, None] ** 2).T @ (side * at).sum(1))
+        weight = 1 / (spread * np.maximum(np.hypot(*(p - at).T), 10))
+    if (((p - at) * ahead).sum(1) < 0).any():
+        return {"reason": "The bearings point away from each other. One may be a reflection: delete it or add more."}
+    cov = np.linalg.inv((side * weight[:, None] ** 2).T @ side)
+    miss = np.sqrt((((side * (p - at)).sum(1) * weight) ** 2).sum() / max(1, len(bearings) - 2))
+    radius = 2 * math.sqrt(np.linalg.eigvalsh(cov)[-1]) * max(1, miss if len(bearings) > 2 else 1)
+    return {"lat": float(lat0 + p[1] / 111_320), "lon": float(lon0 + p[0] / east), "radius_m": round(radius)}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--freq", type=float, required=True, help="MHz")
+    ap.add_argument("--bw", type=float, required=True, help="kHz")
+    ap.add_argument("--sf", type=int, choices=range(5, 13))
+    ap.add_argument("--gain", type=float, default=50)
+    ap.add_argument("--data", type=Path, default=DATA)
+    a = ap.parse_args()
+    if not 5 <= a.bw <= MAX_KHZ or not 70 <= a.freq <= 6000:
+        ap.error(f"need 5-{MAX_KHZ} kHz and 70-6000 MHz")
+    finder, store = Finder(a.bw * 1000, a.sf), Store(a.data, 5000)
+    commands = queue.Queue()
+
+    def listen():                                      # the web page changes the gain this way
+        for line in sys.stdin:
+            try:
+                commands.put(min(76.0, max(0.0, float(json.loads(line)["gain"]))))
+            except (ValueError, KeyError, TypeError):
+                pass
+    threading.Thread(target=listen, daemon=True).start()
+    radio, gain, skip = Radio(a.gain), a.gain, 0
+    centre = round(a.freq * 1e6) - finder.offset
+    print(f"following {a.freq:g} MHz, {a.bw:g} kHz wide", flush=True)
+    try:
+        for block in radio.blocks(centre, finder.fs, hop_s=HOP):
+            now = time.time()
+            while not commands.empty():
+                gain, skip = commands.get(), 2         # blocks already on their way have the old gain
+                radio.usrp.set_rx_gain(gain)
+                finder.clear()
+            if skip or block is None:
+                skip = max(0, skip - 1)
+                finder.clear()
+                continue
+            event, packets = finder.feed(block, now)
+            store.gain = gain
+            event.update(gain=gain, level=round(event["level"] - gain, 1), peak=round(event["peak"] - gain, 1))
+            event["packets"] = [{"t": d.time, "strength": round(d.power_db - gain, 1), "snr": round(d.snr_db, 1),
+                                 "freq_hz": round(centre + d.offset_hz + finder.offset), "network": d.network}
+                                for d in packets]
+            print("@" + json.dumps(event), flush=True)
+            for d in packets:
+                d.offset_hz += finder.offset
+                store.add(datetime.fromtimestamp(d.time, timezone.utc), "df", centre, d)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
