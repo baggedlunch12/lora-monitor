@@ -1,3 +1,4 @@
+import base64
 import http.client
 import json
 import os
@@ -31,6 +32,8 @@ class Usrp:
         s.rate = int(r); rng = np.random.default_rng(1); s.x = noise(2 * s.rate, rng)
         place(s.x, frame(9, 125000, s.rate, 0x34, rng=rng), s.rate // 2, 0, 12, 125000, s.rate); s.x *= .02
     def get_rx_rate(s): return s.rate
+    def get_master_clock_rate(s): return 32e6
+    def set_master_clock_rate(s, r): pass
     set_rx_antenna = set_rx_gain = set_rx_freq = lambda s, v: None
     def get_rx_stream(s, a): return Rx(s)
 usrp = T.SimpleNamespace(MultiUSRP=Usrp, StreamArgs=lambda a, b: T.SimpleNamespace())
@@ -123,6 +126,16 @@ class Web(unittest.TestCase):
                 status = self.call("/api/status")[1]
                 self.assertTrue(status["running"], status["log"])
                 self.assertGreater(len(self.call("/api/data?hours=0")[1]["lora"]), before, status["log"])
+                live = self.call("/api/spectrum")[1]
+                self.assertEqual(live["sweep"], job["mode"] == "survey")
+                s = live["spectra"][-1]
+                level = live["low"] + live["step"] * np.frombuffer(base64.b64decode(s["peaks"]), np.uint8).reshape(s["rows"], -1).max(0)
+                freq = 904.6e6 if job["mode"] == "monitor" else 433.92e6
+                self.assertAlmostEqual((s["low_hz"] + s["high_hz"]) / 2, freq, delta=1)
+                self.assertEqual(len(base64.b64decode(s["average"])), len(level))
+                # the packet in the middle is stronger than the noise at the edge
+                self.assertGreater(level[len(level) // 2 - 5 : len(level) // 2 + 5].mean(), level[5:60].mean() + 8)
+                self.assertEqual(self.call(f"/api/spectrum?after={s['n']}")[1]["spectra"][:1], [])
                 self.assertEqual(self.call("/api/stop", {})[0], 200)
                 time.sleep(0.5)
                 status = self.call("/api/status")[1]

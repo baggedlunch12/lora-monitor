@@ -3,8 +3,9 @@
 Detects, identifies and records LoRa transmissions in the US 902–928 MHz band with an
 Ettus USRP B205mini on a Raspberry Pi 4. It only receives. Payloads are not decoded.
 
-Status: everything here, including direction finding and GPS, is tested on simulated signals only; it has
-not yet been run with the radio, a GPS or a directional antenna attached.
+Status: the monitor receives and identifies real Meshtastic packets with a B205mini. LoRaWAN and MeshCore
+have only been tested on simulated packets, and so have GPS and finding a transmitter with a
+directional antenna.
 
     sudo apt install uhd-host python3-uhd python3-numpy python3-scipy gcc make libfftw3-dev
     sudo uhd_images_downloader -t b2xx
@@ -49,6 +50,8 @@ airtime) and a SigMF recording in `data/clips/`; the oldest recordings go once t
     ./web.py --demo   # try it with simulated signals
     ./web.py          # this computer only, http://localhost:9393
     ./web.py --lan    # also from other devices on your network
+
+While it collects, the page shows a live spectrum and waterfall.
 
 Start and stop the monitor, browse signals, view recordings as spectrograms, and label the ones
 that are not LoRa. With `--lan`, anyone on your network can do all of that: there is no password,

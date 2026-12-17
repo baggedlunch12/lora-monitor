@@ -12,7 +12,7 @@ def frame(sf, bw, fs, sync, preamble=8, payload=20, rng=None):
     def symbol(v):
         f = -bw / 2 + ((v * bw / chips + bw * bw / chips * t) % bw)
         return np.exp(2j * np.pi * np.cumsum(f) / fs)
-    vals = [(sync >> 4) * 8, (sync & 15) * 8]
+    vals = [((half ^ 8) - 8) * 8 for half in (sync >> 4, sync & 15)]     # signed, as real radios send them
     down = up.conj()
     return np.concatenate([np.tile(up, preamble), *map(symbol, vals), down, down,
                            down[: 2**sf * osr // 4],

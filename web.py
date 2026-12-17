@@ -27,7 +27,7 @@ from scipy.fft import fft
 from df import MAX_KHZ
 from dfsession import DemoWorld, DfSession
 from gps import Gps
-from monitor import BANDS, DATA, Store
+from monitor import BANDS, DATA, LOW, STEP, Store
 from survey import RANGES, parse_range
 
 HERE = Path(__file__).resolve().parent
@@ -48,6 +48,7 @@ class Collector:
         self.session = session
         self.data, self.proc, self.mode, self.since = data, None, None, None
         self.log, self.lock = deque(maxlen=200), threading.Lock()
+        self.spectra, self.count = [], 0           # the newest spectra, and how many there have been
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -82,6 +83,9 @@ class Collector:
             if self.running():
                 raise ValueError("already running")
             self.log.clear()
+            self.spectra = []
+            if not target:
+                args.append("--spectrum")
             if target:
                 self.session.begin(*target, gain)
             self.proc = subprocess.Popen(
@@ -95,10 +99,18 @@ class Collector:
         with proc.stdout:
             for line in proc.stdout:
                 if line.startswith("@{"):
-                    self.session.event(json.loads(line[1:]))
+                    event = json.loads(line[1:])
+                    if "spectrum" in event:
+                        self.keep(event["spectrum"])
+                    else:
+                        self.session.event(event)
                 else:
                     self.log.append(line.rstrip())
         self.log.append("stopped" if proc.wait() in (0, -signal.SIGINT) else f"ended with code {proc.returncode}")
+
+    def keep(self, s):
+        self.count += 1
+        self.spectra = [*self.spectra, {"n": self.count, **s}][-360 // s["rows"]:]      # replaced whole: others read it
 
     def set_gain(self, gain):
         with self.lock:
@@ -273,6 +285,10 @@ class Handler(BaseHTTPRequestHandler):
                     "log": list(c.log)[-60:], "radio": radio_present(), "demo": app.demo, "temp_c": temperature(),
                     "free_gb": shutil.disk_usage(app.data.root).free / 1e9, "labels": LABELS,
                     "bands": {k: v["freq"] for k, v in BANDS.items()}, "ranges": RANGES})
+            if url.path == "/api/spectrum":
+                c, after = app.collector, int(q.get("after", 0))
+                return self.reply({"since": c.since, "sweep": bool(c.mode and c.mode.startswith("sweeping")),
+                                   "low": LOW, "step": STEP, "spectra": [s for s in c.spectra if s["n"] > after]})
             if url.path == "/api/data":
                 return self.reply(app.data.overview(float(q.get("hours", 24))))
             if url.path == "/api/spectrogram" and q.get("kind") in ("lora", "burst"):

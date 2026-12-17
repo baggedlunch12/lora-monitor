@@ -7,7 +7,9 @@
   ./monitor.py --report              summarise what has been collected
 """
 import argparse
+import base64
 import json
+import os
 import queue
 import sqlite3
 import sys
@@ -31,6 +33,7 @@ BANDS = {
     "meshcore": {"freq": 910_525 * K, "rate": 1000 * K, "longest": 2, "presets": [(7, 62_500), (8, 62_500), (10, 250 * K),
                                                   (11, 250 * K)]},
 }
+LOW, STEP = -150, 0.625    # levels sent to the web page
 HOP_S = 2      # seconds of new signal handled per step
 TAIL_S = 2     # look-ahead, so a packet can be saved whole
 DATA = Path(__file__).resolve().parent / "data"
@@ -132,6 +135,37 @@ def prune(folder, max_bytes):
         f.with_suffix(".sigmf-meta").unlink(missing_ok=True)
 
 
+def spectrum(x, centre, fs, rows, keep=1.0, bins=512):
+    """Print a block's spectrum for the web page: its average, and the peaks in each of `rows` time steps.
+
+    Every sample is used, so short bursts show. Levels are bytes: dB = LOW + STEP * byte,
+    where 0 dB is a steady tone at the most the radio can take. keep: share of the width to send.
+    """
+    window = np.hanning(bins).astype(np.float32)
+    window /= window.sum()
+    mean, peak = [], []
+    for part in np.array_split(x[: len(x) // bins * bins].reshape(-1, bins), rows):
+        power = np.abs(fft(part * window, axis=1, overwrite_x=True)) ** 2
+        mean.append(power.mean(0))
+        peak.append(power.max(0))
+    edge = round(bins * (1 - keep) / 2)
+
+    def pack(p):
+        db = 10 * np.log10(np.fft.fftshift(p, axes=-1)[..., edge : bins - edge] + 1e-20)
+        return base64.b64encode(np.clip((db - LOW) / STEP, 0, 255).astype(np.uint8).tobytes()).decode()
+    half = fs / bins * (bins / 2 - edge)
+    print("@" + json.dumps({"spectrum": {
+        "t": time.time(), "seconds": len(x) / fs, "low_hz": centre - half, "high_hz": centre + half, "rows": rows,
+        "average": pack(np.mean(mean, 0)), "peaks": pack(np.array(peak))}}), flush=True)
+
+
+def shown(blocks, centre, fs):
+    for b in blocks:
+        if b is not None:
+            spectrum(b, centre, fs, 8)
+        yield b
+
+
 def process(blocks, band, store, pool, t0):
     """blocks: HOP-sized complex arrays; None stands for a block that was lost."""
     centre, fs, presets = (BANDS[band][k] for k in ("freq", "rate", "presets"))
@@ -167,10 +201,15 @@ class Radio:
     """Receive-only use of a USRP B2xx on its RX2 port."""
 
     def __init__(self, gain):
+        images = sorted(Path("/usr/share/uhd").glob("*/images"))
+        if images and not Path("/usr/share/uhd/images").exists():
+            # uhd_images_downloader on Debian saves them where the library does not look
+            os.environ.setdefault("UHD_IMAGES_DIR", str(images[-1]))
         import uhd
         self.uhd = uhd
         try:
-            self.usrp = uhd.usrp.MultiUSRP("type=b200")
+            self.usrp = uhd.usrp.MultiUSRP("type=b200,master_clock_rate=32e6,"
+                                              "recv_frame_size=16360,num_recv_frames=500")
         except RuntimeError as e:
             sys.exit(f"Could not open the USRP ({e}).\nCheck it is in a blue USB 3 port: uhd_find_devices")
         self.usrp.set_rx_antenna("RX2")
@@ -181,6 +220,9 @@ class Radio:
         """Yield blocks tuned to freq. On overload, lose whole blocks instead of stalling."""
         types, hop = self.uhd.types, round(hop_s * fs)
         self.rx = None             # release the old stream before changing the rate
+        clock = 52e6 if fs == 6_500_000 else 32e6     # an even multiple keeps the band's edges flat
+        if self.usrp.get_master_clock_rate() != clock:
+            self.usrp.set_master_clock_rate(clock)
         self.usrp.set_rx_rate(fs)
         if abs(self.usrp.get_rx_rate() - fs) > 1:
             sys.exit(f"The radio cannot run at {fs} samples/s")
@@ -266,6 +308,7 @@ def main():
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--max-mb", type=int, default=5000, help="space for saved clips")
     ap.add_argument("--report", action="store_true")
+    ap.add_argument("--spectrum", action="store_true", help=argparse.SUPPRESS)      # for the web page
     a = ap.parse_args()
     if a.report:
         return report(a.data)
@@ -282,8 +325,9 @@ def main():
             while True:
                 for band in [a.band] if a.band else BANDS:
                     print(f"listening: {band} {BANDS[band]['freq'] / 1e6:.3f} MHz", flush=True)
-                    process(radio.blocks(BANDS[band]["freq"], BANDS[band]["rate"], None if a.band else a.dwell),
-                            band, store, pool, time.time())
+                    freq, rate = BANDS[band]["freq"], BANDS[band]["rate"]
+                    blocks = radio.blocks(freq, rate, None if a.band else a.dwell)
+                    process(shown(blocks, freq, rate) if a.spectrum else blocks, band, store, pool, time.time())
     except KeyboardInterrupt:
         pass
 

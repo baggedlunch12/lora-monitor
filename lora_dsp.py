@@ -138,8 +138,9 @@ def identify(x, det, fs):
         # The two symbols after the sync word must be down-chirps.
         if not all(down[j + i].max() > 1.3 * up[j + i].max() for i in (2, 3)):
             continue
-        hi, lo = (dev[j] % chips) / 8, (dev[j + 1] % chips) / 8
-        if abs(hi - round(hi)) > 0.26 or abs(lo - round(lo)) > 0.26 or max(hi, lo) > 15.3:
+        # Each half of the sync word is a signed 4-bit number: real radios send 0xB as -5, not 11.
+        hi, lo = dev[j] / 8, dev[j + 1] / 8
+        if abs(hi - round(hi)) > 0.26 or abs(lo - round(lo)) > 0.26 or not -8.3 < min(hi, lo) <= max(hi, lo) < 15.3:
             continue
         # Up- and down-chirps shift oppositely with timing and equally with frequency.
         cfo = (base + int(down[j + 2].argmax())) % chips
@@ -156,7 +157,7 @@ def identify(x, det, fs):
         snr = 10 * np.log10(power / (det.noise * det.bw / fs))
         if power < 0.4 * excess or snr < 7 - 2.5 * det.sf:      # 3 dB under the chips' limit
             continue
-        det.sync = round(hi) << 4 | round(lo)
+        det.sync = (round(hi) & 15) << 4 | round(lo) & 15
         det.verified, det.snr_db, det.power_db = True, float(snr), float(10 * np.log10(power))
         det.offset_hz += cfo * det.bw / chips
         det.sample += round(late * fs / det.bw)

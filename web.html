@@ -57,6 +57,9 @@ details summary { cursor: pointer; color: var(--ink2); font-size: 14px; }
 pre { overflow: auto; max-height: 240px; font-size: 12.5px; margin: 10px 0 0; white-space: pre-wrap; }
 dialog { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--ink); width: min(820px, calc(100vw - 24px)); padding: 18px; }
 dialog::backdrop { background: rgba(0,0,0,.45); }
+#live svg { display: block; width: 100%; height: 220px; } #live text { fill: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
+#fall { display: block; height: 240px; margin-left: 62px; width: calc(100% - 76px); image-rendering: pixelated; }
+.dot.small { width: 5px; height: 5px; background: var(--ink2); }
 .spec { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; font-size: 12px; color: var(--ink2); font-variant-numeric: tabular-nums; }
 .spec canvas { width: 100%; height: 280px; border: 1px solid var(--grid); image-rendering: pixelated; }
 .spec .y { display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
@@ -86,6 +89,15 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     <details style="margin-top:12px"><summary>Activity log</summary><pre id="log">Nothing yet.</pre></details>
   </section>
 
+  <section class="card" id="liveCard">
+    <h2>Live spectrum <span class="note" id="liveNote" style="font-weight:400;margin-left:8px"></span></h2>
+    <div id="liveBox" hidden>
+      <div class="legend"><span><i class="dot" style="background:var(--s1)"></i>Average</span><span><i class="dot" style="background:var(--s0)"></i>Peak</span><span id="liveAt"></span></div>
+      <div id="live"><svg id="liveSvg" role="img" aria-label="Signal level by frequency"></svg><canvas id="fall" role="img" aria-label="Waterfall: signal level by frequency over time, newest at the top"></canvas></div>
+      <p class="note" id="fallNote"></p>
+    </div>
+  </section>
+
   <div class="row" aria-label="Filters">
     <label class="f">Time <select id="hours"><option value="1">Last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="0">Everything</option></select></label>
     <label class="f">Frequencies <select id="group"></select></label>
@@ -95,7 +107,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   <section class="tiles" id="tiles"></section>
 
   <section class="card">
-    <h2>LoRa packets by time and frequency</h2>
+    <h2>Signals by time and frequency</h2>
     <div class="legend" id="legend"></div>
     <div id="plot"><div id="tip" hidden></div></div>
   </section>
@@ -127,7 +139,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const svg = (tag, attrs, text) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
 const NETS = [["Meshtastic", "--s1"], ["LoRaWAN (public)", "--s2"], ["private LoRa / MeshCore", "--s3"], ["unknown", "--s0"]];
 const color = net => `var(${(NETS.find(n => n[0] === net) || NETS[3])[1]})`;
-const GROUPS = [["Below 420 MHz", 0, 420], ["420–450 MHz", 420, 450], ["450–860 MHz", 450, 860], ["860–880 MHz", 860, 880], ["902–928 MHz", 902, 928], ["2.4 GHz", 2390, 2500]];
+const GROUPS = [["Below 420 MHz", 0, 420], ["420–450 MHz", 420, 450], ["450–860 MHz", 450, 860], ["860–880 MHz", 860, 880], ["902–928 MHz", 900, 930], ["2.4 GHz", 2390, 2500]];
 const groupOf = hz => { const m = hz / 1e6, g = GROUPS.find(g => m >= g[1] && m <= g[2]); return g ? g[0] : "Other"; };
 const mhz = hz => (hz / 1e6).toFixed(3), khz = hz => +(hz / 1e3).toPrecision(4);
 const clock = t => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -189,7 +201,7 @@ function render() {
   const g = $("group").value, net = $("network").value;
   const lora = data.lora.filter(p => (!g || groupOf(p.freq_hz) === g) && (!net || p.network === net));
   const bursts = data.bursts.filter(b => !g || groupOf(b.freq_hz) === g);
-  tiles(lora, bursts, g || net); plot(lora); tables(lora, bursts);
+  tiles(lora, bursts, g || net); plot(lora, bursts); tables(lora, bursts);
   const done = data.labels.filter(l => l.label !== "lora");
   $("labelled").textContent = done.length ? "So far: " + done.map(l => `${l.n} ${l.label}`).join(", ") + "." : "";
 }
@@ -201,7 +213,7 @@ function tiles(lora, bursts, filtered) {
   $("tiles").replaceChildren(...[
     ["LoRa packets", total(lora, data.lora_total)], ["Distinct LoRa channels", channels || "–"],
     ["Strongest LoRa, SNR", lora.length ? `${best.toFixed(1)} dB` : "–"],
-    ["Last LoRa packet", lora.length ? ago(lora[0].time) : "–"], ["Other signals", total(bursts, data.burst_total)]
+    ["Last LoRa packet", lora.length ? ago(lora[0].time) : "–"], ["Other signals", bursts.length === data.bursts.length ? data.burst_total.toLocaleString() : bursts.length.toLocaleString() + (data.bursts.length < data.burst_total ? "+" : "")]
   ].map(([k, v]) => el("div", { className: "card tile" }, el("span", {}, k), el("strong", {}, v))));
 }
 
@@ -210,19 +222,21 @@ function ticks(lo, hi, n) {
   const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) out.push(v);
   return [out, Math.max(0, -Math.floor(Math.log10(step) + 1e-9))];
 }
-function plot(lora) {
+function plot(lora, bursts) {
   const box = $("plot"), tip = $("tip");
   box.querySelectorAll("svg, .empty").forEach(e => e.remove()); tip.hidden = true;
   const present = NETS.filter(n => lora.some(p => p.network === n[0]));
-  $("legend").replaceChildren(...present.map(n => { const d = el("i", { className: "dot" }); d.style.background = `var(${n[1]})`; return el("span", {}, d, n[0]); }));
-  if (!lora.length) { box.prepend(el("div", { className: "empty" }, "No LoRa packets for these filters yet.")); return; }
+  $("legend").replaceChildren(...present.map(n => { const d = el("i", { className: "dot" }); d.style.background = `var(${n[1]})`; return el("span", {}, d, n[0]); }),
+    ...(bursts.length ? [el("span", {}, el("i", { className: "dot small" }), `Other signals, not LoRa${data.bursts.length < data.burst_total ? " (latest 500)" : ""}`)] : []));
+  if (!lora.length && !bursts.length) { box.prepend(el("div", { className: "empty" }, "No signals for these filters yet.")); return; }
+  const all = [...lora.map(p => ["lora", p]), ...bursts.map(p => ["burst", p])];
   const W = box.clientWidth, H = 300, L = 62, R = 14, T = 24, B = 28;
-  const times = lora.map(p => +new Date(p.time)), freqs = lora.map(p => p.freq_hz / 1e6);
+  const times = all.map(([, p]) => +new Date(p.time)), freqs = all.map(([, p]) => p.freq_hz / 1e6);
   const min = a => a.reduce((x, y) => Math.min(x, y)), max = a => a.reduce((x, y) => Math.max(x, y));
   let t0 = min(times), t1 = max(times), f0 = min(freqs), f1 = max(freqs);
   const tp = Math.max((t1 - t0) * .03, 30e3), fp = Math.max((f1 - f0) * .08, .25); t0 -= tp; t1 += tp; f0 -= fp; f1 += fp;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = f => H - B - (f - f0) / (f1 - f0) * (H - T - B);
-  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "LoRa packets by time and frequency; the same data is in the table below" });
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Signals by time and frequency; the same data is in the tables below" });
   const [ft, places] = ticks(f0, f1, 5);
   for (const f of ft) { s.append(svg("line", { x1: L, x2: W - R, y1: y(f), y2: y(f), stroke: "var(--grid)" }), svg("text", { x: L - 8, y: y(f) + 4, "text-anchor": "end" }, f.toFixed(places))); }
   s.append(svg("line", { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: "var(--axis)" }), svg("text", { x: L - 8, y: 12, "text-anchor": "end" }, "MHz"));
@@ -231,19 +245,21 @@ function plot(lora) {
     const t = t0 + (t1 - t0) * (i + .5) / n;
     s.append(svg("text", { x: x(t), y: H - B + 18, "text-anchor": "middle" }, new Date(t).toLocaleString([], days ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" })));
   }
-  const pts = lora.map((p, i) => ({ p, x: x(times[i]), y: y(freqs[i]) }));
-  for (const q of [...pts].reverse()) s.append(svg("circle", { cx: q.x, cy: q.y, r: 5, fill: color(q.p.network), stroke: "var(--surface)", "stroke-width": 2 }));
+  const pts = all.map(([kind, p], i) => ({ kind, p, x: x(times[i]), y: y(freqs[i]) }));
+  for (const q of [...pts].reverse()) s.append(svg("circle", q.kind === "lora"
+    ? { cx: q.x, cy: q.y, r: 5, fill: color(q.p.network), stroke: "var(--surface)", "stroke-width": 2 }
+    : { cx: q.x, cy: q.y, r: 2.5, fill: "var(--ink2)", "fill-opacity": .55 }));
   const ring = svg("circle", { r: 8, fill: "none", stroke: "var(--ink)", "stroke-width": 1.5, visibility: "hidden" }); s.append(ring);
   const near = e => { const r = s.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top; let best = null, d = 30 ** 2; for (const q of pts) { const k = (q.x - mx) ** 2 + (q.y - my) ** 2; if (k < d) { d = k; best = q; } } return best; };
   s.addEventListener("pointermove", e => {
     const q = near(e); tip.hidden = !q; ring.setAttribute("visibility", q ? "visible" : "hidden"); s.style.cursor = q ? "pointer" : "";
     if (!q) return;
     ring.setAttribute("cx", q.x); ring.setAttribute("cy", q.y);
-    tip.replaceChildren(el("b", {}, `${mhz(q.p.freq_hz)} MHz`), el("span", {}, q.p.network), el("br"), el("span", {}, `SF${q.p.sf}, ${khz(q.p.bw)} kHz, SNR ${q.p.snr_db.toFixed(1)} dB`), el("br"), el("span", {}, clock(q.p.time)));
+    tip.replaceChildren(el("b", {}, `${mhz(q.p.freq_hz)} MHz`), el("span", {}, q.kind === "lora" ? q.p.network : "Not LoRa"), el("br"), el("span", {}, `${q.kind === "lora" ? `SF${q.p.sf}, ${khz(q.p.bw)} kHz` : `${khz(q.p.bw_hz)} kHz wide`}, SNR ${q.p.snr_db.toFixed(1)} dB`), el("br"), el("span", {}, clock(q.p.time)));
     tip.style.left = Math.max(0, Math.min(q.x + 14, W - tip.offsetWidth - 4)) + "px"; tip.style.top = Math.max(0, q.y - tip.offsetHeight - 12) + "px";
   });
   s.addEventListener("pointerleave", () => { tip.hidden = true; ring.setAttribute("visibility", "hidden"); });
-  s.addEventListener("click", e => { const q = near(e); if (q) open("lora", q.p); });
+  s.addEventListener("click", e => { const q = near(e); if (q && (q.kind === "lora" || q.p.recorded)) open(q.kind, q.p); });
   box.prepend(s);
 }
 
@@ -259,7 +275,7 @@ function tables(lora, bursts) {
   table("lora", [["Time"], ["MHz", 1], ["Network"], ["SF", 1], ["kHz", 1], ["SNR, dB", 1], ["Airtime, ms", 1], ["Sync word"], [""]],
     lora.slice(0, 300).map(p => { const d = el("i", { className: "dot" }); d.style.background = color(p.network);
       return [clock(p.time), mhz(p.freq_hz), el("span", {}, d, p.network), p.sf, khz(p.bw), p.snr_db.toFixed(1), p.airtime_ms == null ? null : Math.round(p.airtime_ms), p.sync == null ? null : "0x" + p.sync.toString(16).toUpperCase().padStart(2, "0"), view("lora", p)]; }),
-    "No LoRa packets for these filters yet.");
+    bursts.length ? "No LoRa packets yet. Other signals are in the next table." : "No LoRa packets for these filters yet.");
   table("bursts", [["Time"], ["MHz", 1], ["Width, kHz", 1], ["Length, ms", 1], ["SNR, dB", 1], ["Label"], [""]],
     bursts.slice(0, 300).map(b => [clock(b.time), mhz(b.freq_hz), khz(b.bw_hz), b.continuous ? "always on" : b.duration_ms.toFixed(1), b.snr_db.toFixed(1), b.label, b.recorded ? view("burst", b) : "not kept"]),
     "No other signals for these filters yet. Only sweeps record them.");
@@ -279,18 +295,104 @@ async function open(kind, row) {
   catch (e) { $("detailText").textContent += ` ${e.message === "no recording kept" ? "The recording is no longer kept." : e.message}`; return; }
   if (shown.row !== row) return;
   const c = $("canvas"), ctx = c.getContext("2d"), raw = atob(s.pixels); c.width = s.width; c.height = s.height;
-  const img = ctx.createImageData(s.width, s.height), dark = matchMedia("(prefers-color-scheme: dark)").matches;
-  const ramp = dark ? [[25,25,25],[14,61,126],[37,125,224],[204,227,253]] : [[255,255,255],[182,213,248],[37,125,224],[14,61,126]];
-  for (let i = 0; i < raw.length; i++) {
-    const v = raw.charCodeAt(i) / 255 * 3, k = Math.min(2, Math.floor(v)), f = v - k;
-    for (let j = 0; j < 3; j++) img.data[4 * i + j] = ramp[k][j] + (ramp[k + 1][j] - ramp[k][j]) * f;
-    img.data[4 * i + 3] = 255;
-  }
+  const img = ctx.createImageData(s.width, s.height), ramp = ramps();
+  for (let i = 0; i < raw.length; i++) shade(img.data, 4 * i, raw.charCodeAt(i) / 255, ramp);
   ctx.putImageData(img, 0, 0);
   const lab = f => el("span", {}, (f / 1e6).toFixed(3));
   $("specY").replaceChildren(lab(s.freq_hz + s.span_hz / 2), lab(s.freq_hz), lab(s.freq_hz - s.span_hz / 2));
   $("specX").replaceChildren(el("span", {}, "0 ms"), el("span", {}, `Frequency in MHz over time; stronger parts stand out more (${s.range_db} dB range)`), el("span", {}, `${s.ms.toFixed(0)} ms`));
   $("spec").style.visibility = "";
+}
+
+const COLS = 1000;
+let spec = null, specBusy = false;                  // what the live view holds: rows are newest first
+async function loadSpectrum() {
+  if (specBusy || !status) return;
+  specBusy = true;
+  try {
+    let r = await api("/api/spectrum?after=" + (spec ? spec.n : 0));
+    if (spec && r.since !== spec.since) { spec = null; r = await api("/api/spectrum?after=0"); }
+    if (r.spectra.length) addSpectra(r);
+    $("liveNote").textContent = status.demo ? "Not available in the demo." : !spec ? (status.running ? "Waiting for the first samples…" : "Press Start to see it.") : status.running ? "" : "Stopped; this is the last picture.";
+  } catch (e) { $("liveNote").textContent = e.message === "not found" ? "Restart web.py on the Pi to turn this on." : "Can't load it right now."; }
+  specBusy = false;
+}
+function addSpectra(r) {
+  const bytes = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+  for (const s of r.spectra) {
+    const moved = spec && !r.sweep && s.low_hz !== spec.low;
+    if (!spec || moved) spec = { since: r.since, sweep: r.sweep, low: s.low_hz, high: s.high_hz, rows: [], parts: new Map() };
+    Object.assign(spec, { n: s.n, t: s.t, base: r.low, step: r.step });
+    if (r.sweep && (s.low_hz < spec.low || s.high_hz > spec.high)) {      // the sweep's full width shows after one pass
+      const low = Math.min(spec.low, s.low_hz), high = Math.max(spec.high, s.high_hz);
+      for (const row of spec.rows) row.v = place(null, row.v, spec.low, spec.high, low, high);
+      spec.low = low; spec.high = high;
+    }
+    const peaks = bytes(s.peaks), bins = peaks.length / s.rows;
+    spec.parts.set(s.low_hz, { low: s.low_hz, high: s.high_hz, average: bytes(s.average), peak: peaks.slice(0, bins).map((_, i) => { let m = 0; for (let k = 0; k < s.rows; k++) m = Math.max(m, peaks[k * bins + i]); return m; }) });
+    for (let k = 0; k < s.rows; k++) {
+      if (!r.sweep || !spec.rows.length || s.low_hz <= spec.last) spec.rows.unshift({ t: s.t - s.seconds * (1 - k / s.rows), v: new Uint8Array(COLS) });
+      place(spec.rows[0].v, peaks.subarray(k * bins, (k + 1) * bins), s.low_hz, s.high_hz, spec.low, spec.high);
+    }
+    spec.last = s.low_hz;
+    spec.rows.length = Math.min(spec.rows.length, r.sweep ? 40 : 360);
+  }
+  drawSpectrum();
+}
+// Spread values covering a..b over columns covering low..high; the strongest wins where several share a column.
+function place(into, v, a, b, low, high) {
+  const out = into || new Uint8Array(COLS), hz = (high - low) / COLS, bin = (b - a) / v.length;
+  for (let c = Math.max(0, Math.floor((a - low) / hz)); c < COLS && low + c * hz < b; c++) {
+    let i = Math.max(0, Math.floor((low + c * hz - a) / bin)), m = 0;
+    const end = Math.max(i + 1, Math.min(v.length, Math.ceil((low + (c + 1) * hz - a) / bin)));
+    for (; i < end && i < v.length; i++) m = Math.max(m, v[i]);
+    out[c] = m;
+  }
+  return out;
+}
+function drawSpectrum() {
+  if (!spec) return;
+  $("liveBox").hidden = false;
+  const s = $("liveSvg"), W = s.clientWidth, H = 220, L = 62, R = 14, T = 10, B = 26, parts = [...spec.parts.values()].sort((a, b) => a.low - b.low);
+  const db = v => spec.base + spec.step * v, all = k => parts.flatMap(p => [...p[k]]);
+  const sorted = all("average").sort((a, b) => a - b), top = all("peak").reduce((a, b) => Math.max(a, b), 0);
+  const lo = Math.floor((db(sorted[Math.floor(sorted.length * .02)]) - 3) / 10) * 10, hi = Math.max(lo + 40, Math.ceil((db(top) + 2) / 10) * 10);
+  const x = f => L + (f - spec.low) / (spec.high - spec.low) * (W - L - R), y = d => T + (hi - Math.max(lo, d)) / (hi - lo) * (H - T - B);
+  s.setAttribute("viewBox", `0 0 ${W} ${H}`); s.replaceChildren();
+  for (const d of ticks(lo, hi, 4)[0]) s.append(svg("line", { x1: L, x2: W - R, y1: y(d), y2: y(d), stroke: "var(--grid)" }), svg("text", { x: L - 8, y: y(d) + 4, "text-anchor": "end" }, d));
+  s.append(svg("text", { x: 2, y: T + 4 }, "dB"));
+  const [fs, places] = ticks(spec.low / 1e6, spec.high / 1e6, Math.max(2, Math.floor(W / 140)));
+  for (const f of fs) s.append(svg("line", { x1: x(f * 1e6), x2: x(f * 1e6), y1: H - B, y2: H - B + 4, stroke: "var(--axis)" }), svg("text", { x: Math.min(x(f * 1e6), W - 30), y: H - 6, "text-anchor": "middle" }, f.toFixed(places)));
+  s.append(svg("line", { x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: "var(--axis)" }));
+  for (const [k, c, w] of [["peak", "var(--s0)", 1], ["average", "var(--s1)", 2]]) for (const p of parts) {
+    const bin = (p.high - p.low) / p[k].length;
+    s.append(svg("polyline", { points: [...p[k]].map((v, i) => `${x(p.low + (i + .5) * bin).toFixed(1)},${y(db(v)).toFixed(1)}`).join(" "), fill: "none", stroke: c, "stroke-width": w, "stroke-linejoin": "round" }));
+  }
+  const line = svg("line", { y1: T, y2: H - B, stroke: "var(--ink)", visibility: "hidden" }); s.append(line);
+  $("live").onpointermove = e => {
+    const px = e.clientX - s.getBoundingClientRect().left, f = spec.low + (px - L) / (W - L - R) * (spec.high - spec.low);
+    const p = parts.find(p => f >= p.low && f < p.high);
+    line.setAttribute("visibility", p ? "visible" : "hidden"); line.setAttribute("x1", px); line.setAttribute("x2", px);
+    const i = p && Math.floor((f - p.low) / (p.high - p.low) * p.average.length);
+    $("liveAt").textContent = p ? `${(f / 1e6).toFixed(3)} MHz: average ${db(p.average[i]).toFixed(0)} dB, peak ${db(p.peak[i]).toFixed(0)} dB` : "";
+  };
+  $("live").onpointerleave = () => { line.setAttribute("visibility", "hidden"); $("liveAt").textContent = ""; };
+  // waterfall
+  const c = $("fall"), rows = spec.rows, n = spec.sweep ? Math.max(8, rows.length) : 360, ctx = c.getContext("2d"), hist = new Uint32Array(256);
+  c.width = COLS; c.height = n;
+  let total = 0; for (const r of rows) for (const v of r.v) if (v) { hist[v]++; total++; }
+  const at = q => { let sum = 0; for (let v = 0; v < 256; v++) if ((sum += hist[v]) >= q * total) return v; return 255; };
+  const low = at(.4), high = Math.max(at(.999), low + 20 / spec.step), img = ctx.createImageData(COLS, n), ramp = ramps();
+  rows.forEach((r, k) => r.v.forEach((v, i) => { if (v) shade(img.data, 4 * (k * COLS + i), (v - low) / (high - low), ramp); }));
+  ctx.putImageData(img, 0, 0);
+  const span = rows.length ? spec.t - rows[rows.length - 1].t : 0, took = span < 100 ? `${Math.round(span)} seconds` : `${Math.round(span / 60)} minutes`;
+  $("fallNote").textContent = `Waterfall of the peaks, newest at the top; stronger signals stand out more. ${spec.sweep ? `One line per sweep, ${rows.length} so far.` : `It covers the last ${took}.`} 0 dB is the most the radio can take. A thin line exactly in the middle of ${spec.sweep ? "each step" : "the band"} comes from the radio itself.`;
+}
+const ramps = () => matchMedia("(prefers-color-scheme: dark)").matches ? [[25,25,25],[14,61,126],[37,125,224],[204,227,253]] : [[255,255,255],[182,213,248],[37,125,224],[14,61,126]];
+function shade(data, at, level, ramp) {              // level 0..1
+  const v = Math.max(0, Math.min(1, level)) * 3, k = Math.min(2, Math.floor(v)), f = v - k;
+  for (let j = 0; j < 3; j++) data[at + j] = ramp[k][j] + (ramp[k + 1][j] - ramp[k][j]) * f;
+  data[at + 3] = 255;
 }
 
 $("detailLabel").onchange = async e => {
@@ -319,9 +421,10 @@ $("controls").onsubmit = async e => {
   $("go").disabled = false; loadStatus();
 };
 $("hours").onchange = loadData; $("network").onchange = render; $("group").onchange = () => { groupChosen = true; render(); };
-let w = innerWidth; addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; if (data) render(); } });
-$("mode").onchange(); loadStatus(); loadData();
+let w = innerWidth; addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; if (data) render(); drawSpectrum(); } });
+$("mode").onchange(); loadStatus().then(loadSpectrum); loadData();
 setInterval(() => { if (!document.hidden) loadStatus(); }, 3000);
+setInterval(() => { if (!document.hidden) loadSpectrum(); }, 2000);
 setInterval(() => { if (!document.hidden && !$("detail").open && $("tip").hidden) loadData(); }, 6000);
 </script>
 </body>

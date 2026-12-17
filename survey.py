@@ -18,7 +18,7 @@ import numpy as np
 from scipy.fft import fft
 from bursts import USABLE, blind_lora, find_bursts
 from lora_dsp import channelize, scan
-from monitor import DATA, HOP_S, Radio, Store, cut, prune, read_file, save_clip
+from monitor import DATA, HOP_S, Radio, Store, cut, prune, read_file, save_clip, spectrum
 
 RANGES = {"915": (902.0, 928.0), "433": (433.05, 434.79), "868": (863.0, 870.0),
           "2.4g": (2400.0, 2483.5)}
@@ -148,6 +148,7 @@ def main():
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--max-mb", type=int, default=5000, help="space for each of clips/ and bursts/")
     ap.add_argument("--report", action="store_true")
+    ap.add_argument("--spectrum", action="store_true", help=argparse.SUPPRESS)      # for the web page
     a = ap.parse_args()
     if a.report:
         return report(a.data)
@@ -171,6 +172,8 @@ def main():
                         t0, fs = time.time(), rate_for(low)
                         for x in radio.blocks(centre, fs, HOP_S):
                             if x is not None:
+                                if a.spectrum:
+                                    spectrum(x, centre, fs, 1, USABLE)
                                 found, lora = survey.capture(x, centre, fs, t0)
                                 print(f"{centre / 1e6:9.3f} MHz: {len(found)} bursts, {len(lora)} LoRa",
                                       flush=True)
