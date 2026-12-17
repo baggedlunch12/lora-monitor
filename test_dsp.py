@@ -82,6 +82,19 @@ class Dsp(unittest.TestCase):
             for sf, air in rows:                         # 32.25 symbols
                 self.assertLess(abs((air or 0) - 32.25 * 2**sf / 125), 12 + 2**sf / 125, (sf, air))
 
+    def test_preamble_across_two_steps_counts_once(self):
+        rng, fs = np.random.default_rng(8), BANDS["meshtastic"]["rate"]
+        for before in (0.06, 0.096, 0.1, 0.104):
+            x = noise(6 * fs, rng)
+            place(x, frame(11, 250_000, fs, 0x2B, preamble=16, payload=40, rng=rng), int((2 - before) * fs),
+                  0, 10, 250_000, fs)
+            with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
+                store = Store(Path(tmp), 100)
+                with contextlib.redirect_stdout(None):
+                    n = process([x[i : i + 2 * fs] for i in range(0, len(x), 2 * fs)], "meshtastic", store, pool, 0)
+                store.db.close()
+            self.assertEqual(n, 1, before)
+
     def test_replay_to_database(self):
         rng, FS = np.random.default_rng(5), BANDS["meshtastic"]["rate"]
         starts = [0.5, 1.8, 3.95, 5.2]                 # the second and third span a 2 s step

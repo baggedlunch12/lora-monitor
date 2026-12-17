@@ -1,9 +1,40 @@
 """Synthetic LoRa frames for testing without a radio."""
 import numpy as np
+from decode import crc16, whitening
 from lora_dsp import upchirp
 
 
+def encode(body, sf, bw, cr=1):
+    """Symbols of a packet carrying these bytes, with an explicit header and a checksum."""
+    body = bytes(body)
+    crc = crc16(body[:-2]) ^ body[-1] ^ body[-2] << 8
+    raw = [*(np.frombuffer(body, np.uint8) ^ whitening(len(body))), crc & 255, crc >> 8]
+    data = [int(v) >> s & 15 for v in raw for s in (0, 4)]
+    a, b, c = len(body) >> 4, len(body) & 15, cr << 1 | 1
+    # each check bit covers these bits of the 12 before it
+    check = [sum((a << 8 | b << 4 | c) >> i & 1 for i in bits) & 1
+             for bits in ((8, 5, 3, 2, 1, 0), (9, 6, 4, 2, 1, 0), (10, 7, 4, 3, 1), (11, 7, 6, 5, 0), (11, 10, 9, 8))]
+    data = [a, b, c, check[4], sum(v << i for i, v in enumerate(check[:4])), *data]
+    out, bits, rate = [], sf - 2, 4
+    while data:
+        part, data = (data[:bits] + [0] * bits)[:bits], data[bits:]
+        words = []
+        for v in part:
+            d = [v >> i & 1 for i in range(4)]
+            more = [d[0] ^ d[1] ^ d[2], d[1] ^ d[2] ^ d[3], d[0] ^ d[1] ^ d[3], d[0] ^ d[2] ^ d[3]]
+            words.append(d + (more[:rate] if rate > 1 else [sum(d) & 1]))
+        for i in range(4 + rate):
+            gray = sum(words[(i - j - 1) % bits][i] << (bits - 1 - j) for j in range(bits))
+            v = 0
+            while gray:
+                v, gray = v ^ gray, gray >> 1
+            out.append(((v << (sf - bits)) + 1) % 2**sf)
+        bits, rate = sf - 2 if 2**sf / bw > 0.016 else sf, cr
+    return out
+
+
 def frame(sf, bw, fs, sync, preamble=8, payload=20, rng=None):
+    """payload: how many random symbols, or a list of symbols."""
     rng = rng or np.random.default_rng(0)
     up, chips = upchirp(sf, bw, fs), 2**sf
     osr = int(fs / bw)
@@ -16,7 +47,7 @@ def frame(sf, bw, fs, sync, preamble=8, payload=20, rng=None):
     down = up.conj()
     return np.concatenate([np.tile(up, preamble), *map(symbol, vals), down, down,
                            down[: 2**sf * osr // 4],
-                           *(symbol(v) for v in rng.integers(0, chips, payload))])
+                           *(symbol(v) for v in (rng.integers(0, chips, payload) if isinstance(payload, int) else payload))])
 
 
 def place(x, f, start, offset_hz, snr_db, bw, fs):

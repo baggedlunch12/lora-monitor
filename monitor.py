@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import numpy as np
 from scipy.fft import fft
+from decode import decode, meshtastic, node
 from lora_dsp import channelize, scan
 
 K = 1000
@@ -41,7 +42,8 @@ DATA = Path(__file__).resolve().parent / "data"
 SCHEMA = """CREATE TABLE IF NOT EXISTS detections(
  id INTEGER PRIMARY KEY, time TEXT, band TEXT, freq_hz INTEGER, sf INTEGER, bw INTEGER,
  snr_db REAL, sync INTEGER, network TEXT, verified INTEGER, airtime_ms REAL, clip TEXT,
- power_dbfs REAL, gain REAL)"""
+ power_dbfs REAL, gain REAL, sender INTEGER, receiver INTEGER, packet INTEGER, hops INTEGER, relay INTEGER)"""
+ADDED = {"power_dbfs": "REAL", "gain": "REAL", **dict.fromkeys(("sender", "receiver", "packet", "hops", "relay"), "INTEGER")}
 
 
 def read_file(fh, fs):
@@ -52,7 +54,10 @@ def read_file(fh, fs):
 
 
 def cut(x, d, fs, longest):
-    """The packet's channel at twice its bandwidth, from 10 ms before it, and its airtime."""
+    """The packet's channel at twice its bandwidth, from 10 ms before it, and its airtime.
+
+    Also reads the header of Meshtastic packets into d.header.
+    """
     rate, tenth = d.bw * 2, fs // 10       # whole tenths of a second keep the FFT sizes fast
     start = max(0, d.sample - fs // 100)
     x = x[start : start + int((longest + 0.1) * 10) * tenth]
@@ -61,6 +66,8 @@ def cut(x, d, fs, longest):
     y = channelize(fft(x), d.offset_hz, fs, rate)
     first = round((d.sample - start) / fs * rate)
     air = airtime(y[first:], rate, d.noise * rate / fs, 2**d.sf / d.bw)
+    if d.network == "Meshtastic":
+        d.header = meshtastic(decode(y, d.sf, d.bw, first))
     return y[: first + int(((air or longest) + 0.02) * rate)], air
 
 
@@ -84,14 +91,14 @@ class Store:
         self.db = sqlite3.connect(root / "detections.db", timeout=20)
         self.db.execute(SCHEMA)
         have = {row[1] for row in self.db.execute("PRAGMA table_info(detections)")}
-        for column in {"power_dbfs", "gain"} - have:           # databases from older versions
-            self.db.execute(f"ALTER TABLE detections ADD COLUMN {column} REAL")
+        for column in ADDED.keys() - have:                     # databases from older versions
+            self.db.execute(f"ALTER TABLE detections ADD COLUMN {column} {ADDED[column]}")
         self.max_bytes = max_mb * 1_000_000
         self.gain = None       # set by whoever opens the radio
 
     def add(self, when, band, centre, d, y=None, air=None):
         """Log one packet, and keep its recording y if there is one."""
-        freq, rate = round(centre + d.offset_hz), d.bw * 2
+        freq, rate, h = round(centre + d.offset_hz), d.bw * 2, d.header or {}
         name = f"{when:%Y%m%dT%H%M%S.%f}_{freq}_sf{d.sf}_bw{d.bw}"
         if y is None:
             name = None
@@ -99,17 +106,20 @@ class Store:
             save_clip(self.clips / name, y, rate, freq, when,
                       f"LoRa SF{d.sf} BW{d.bw} sync={d.sync} {d.network}")
         self.db.execute("INSERT INTO detections(time, band, freq_hz, sf, bw, snr_db, sync, network, verified, "
-                        "airtime_ms, clip, power_dbfs, gain) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "airtime_ms, clip, power_dbfs, gain, sender, receiver, packet, hops, relay) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (when.isoformat(), band, freq, d.sf, d.bw, round(d.snr_db, 1), d.sync,
                          d.network, d.verified, air and round(air * 1000), name,
-                         round(d.power_db, 1), self.gain))
+                         round(d.power_db, 1), self.gain,
+                         *(h.get(k) for k in ("sender", "receiver", "packet", "hops", "relay"))))
         self.db.commit()
         if name:
             prune(self.clips, self.max_bytes)
         sync = f"0x{d.sync:02X}" if d.sync is not None else "-"
         print(f"{when:%H:%M:%S} {freq / 1e6:9.4f} MHz  SF{d.sf:<2} BW{d.bw / 1e3:<5.5g} "
               f"SNR {d.snr_db:5.1f} dB  sync {sync:4}  {d.network}"
-              f"{'' if d.verified else '  (unverified)'}", flush=True)
+              f"{'' if d.verified else '  (unverified)'}"
+              + (f"  from {node(h['sender'])} to {node(h['receiver'])}" if h else ""), flush=True)
 
 
 def save_clip(path, y, rate, freq, when, description):
@@ -297,6 +307,12 @@ def report(root):
             "SELECT network, round(freq_hz/1e6,2), sf, bw, count(*), max(snr_db), max(time) "
             "FROM detections GROUP BY 1,2,3,4 ORDER BY 5 DESC"):
         print(f"{net:26}{f:9.2f}  {f'{sf}/{bw / 1e3:g}':10}{n:6}{snr:10.1f}  {last[:19]}")
+    nodes = db.execute("SELECT sender, count(DISTINCT packet), max(CASE WHEN hops=0 THEN snr_db END), max(time) "
+                       "FROM detections WHERE sender IS NOT NULL GROUP BY 1 ORDER BY 2 DESC").fetchall()
+    if nodes:
+        print(f"\n{'Meshtastic node':18}{'packets':>8}{'best SNR heard directly':>26}  last seen (UTC)")
+    for sender, n, snr, last in nodes:
+        print(f"{node(sender):18}{n:8}{'-' if snr is None else format(snr, '.1f'):>26}  {last[:19]}")
 
 
 def main():

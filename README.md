@@ -1,7 +1,7 @@
 # LoRa monitor
 
 Detects, identifies and records LoRa transmissions in the US 902–928 MHz band with an
-Ettus USRP B205mini on a Raspberry Pi 4. It only receives. Payloads are not decoded.
+Ettus USRP B205mini on a Raspberry Pi 4. It only receives. Messages are not decoded.
 
 Status: the monitor receives and identifies real Meshtastic packets with a B205mini. LoRaWAN and MeshCore
 have only been tested on simulated packets, and so have GPS and finding a transmitter with a
@@ -45,6 +45,10 @@ Each packet adds a row to `data/detections.db` (time, frequency, SF, bandwidth, 
 airtime) and a SigMF recording in `data/clips/`; the oldest recordings go once they reach 5 GB
 (`--max-mb`). The network name comes from the sync word, so it is a strong hint, not proof.
 
+For Meshtastic packets, the sender's node number and the number of hops are read from the header, which
+is not encrypted. They are kept only if the packet's checksum is right. The faintest packets are
+logged without them, because finding a packet takes less signal than reading it. Message contents are not read.
+
 ## Web page
 
     ./web.py --demo   # try it with simulated signals
@@ -78,7 +82,7 @@ matched to packets by time.
 
 `lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
 with unknown settings, `web.py`, `web.html` and `df.html` are the web pages,
-`df.py` and `dfsession.py` do the direction finding, `gps.py` reads the GPS, and `synth.py` makes test signals.
+`decode.py` reads Meshtastic headers, `df.py` and `dfsession.py` do the direction finding, `gps.py` reads the GPS, and `synth.py` makes test signals.
 
 ## License
 

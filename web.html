@@ -117,6 +117,12 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     <div class="scroll"><table id="lora"></table></div>
   </section>
 
+  <section class="card" id="nodesCard" hidden>
+    <h2>Meshtastic nodes heard</h2>
+    <p class="note" style="margin:0 0 10px">Read from each packet's unencrypted header; messages are not read. Strength counts only packets straight from the node: a repeated packet has the strength of the node that repeated it.</p>
+    <div class="scroll"><table id="nodes"></table></div>
+  </section>
+
   <section class="card">
     <h2>Other signals</h2>
     <p class="note" style="margin:0 0 10px">Open a recording, then say what it is. Your labels will train the signal classifier. <span id="labelled"></span></p>
@@ -143,6 +149,8 @@ const GROUPS = [["Below 420 MHz", 0, 420], ["420–450 MHz", 420, 450], ["450–
 const groupOf = hz => { const m = hz / 1e6, g = GROUPS.find(g => m >= g[1] && m <= g[2]); return g ? g[0] : "Other"; };
 const mhz = hz => (hz / 1e6).toFixed(3), khz = hz => +(hz / 1e3).toPrecision(4);
 const clock = t => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const node = n => n == null ? null : n === 0xFFFFFFFF ? "everyone" : "!" + n.toString(16).padStart(8, "0");
+const path = p => p.hops == null ? null : p.hops === 0 ? "direct" : `${p.hops}${p.relay ? `, via …${p.relay.toString(16).padStart(2, "0")}` : ""}`;
 const ago = t => { const s = Math.max(0, (Date.now() - new Date(t)) / 1000); return s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
 let status = null, data = null, shown = null, groupChosen = false;
 
@@ -255,7 +263,7 @@ function plot(lora, bursts) {
     const q = near(e); tip.hidden = !q; ring.setAttribute("visibility", q ? "visible" : "hidden"); s.style.cursor = q ? "pointer" : "";
     if (!q) return;
     ring.setAttribute("cx", q.x); ring.setAttribute("cy", q.y);
-    tip.replaceChildren(el("b", {}, `${mhz(q.p.freq_hz)} MHz`), el("span", {}, q.kind === "lora" ? q.p.network : "Not LoRa"), el("br"), el("span", {}, `${q.kind === "lora" ? `SF${q.p.sf}, ${khz(q.p.bw)} kHz` : `${khz(q.p.bw_hz)} kHz wide`}, SNR ${q.p.snr_db.toFixed(1)} dB`), el("br"), el("span", {}, clock(q.p.time)));
+    tip.replaceChildren(el("b", {}, `${mhz(q.p.freq_hz)} MHz`), el("span", {}, q.kind === "lora" ? q.p.network + (q.p.sender == null ? "" : ` from ${node(q.p.sender)}`) : "Not LoRa"), el("br"), el("span", {}, `${q.kind === "lora" ? `SF${q.p.sf}, ${khz(q.p.bw)} kHz` : `${khz(q.p.bw_hz)} kHz wide`}, SNR ${q.p.snr_db.toFixed(1)} dB`), el("br"), el("span", {}, clock(q.p.time)));
     tip.style.left = Math.max(0, Math.min(q.x + 14, W - tip.offsetWidth - 4)) + "px"; tip.style.top = Math.max(0, q.y - tip.offsetHeight - 12) + "px";
   });
   s.addEventListener("pointerleave", () => { tip.hidden = true; ring.setAttribute("visibility", "hidden"); });
@@ -272,10 +280,19 @@ function table(id, heads, rows, empty) {
 }
 function tables(lora, bursts) {
   const view = (kind, row) => el("button", { type: "button", onclick: () => open(kind, row) }, "View");
-  table("lora", [["Time"], ["MHz", 1], ["Network"], ["SF", 1], ["kHz", 1], ["SNR, dB", 1], ["Airtime, ms", 1], ["Sync word"], [""]],
+  table("lora", [["Time"], ["MHz", 1], ["Network"], ["From"], ["Hops"], ["SF", 1], ["kHz", 1], ["SNR, dB", 1], ["Airtime, ms", 1], ["Sync word"], [""]],
     lora.slice(0, 300).map(p => { const d = el("i", { className: "dot" }); d.style.background = color(p.network);
-      return [clock(p.time), mhz(p.freq_hz), el("span", {}, d, p.network), p.sf, khz(p.bw), p.snr_db.toFixed(1), p.airtime_ms == null ? null : Math.round(p.airtime_ms), p.sync == null ? null : "0x" + p.sync.toString(16).toUpperCase().padStart(2, "0"), view("lora", p)]; }),
+      return [clock(p.time), mhz(p.freq_hz), el("span", {}, d, p.network), node(p.sender), path(p), p.sf, khz(p.bw), p.snr_db.toFixed(1), p.airtime_ms == null ? null : Math.round(p.airtime_ms), p.sync == null ? null : "0x" + p.sync.toString(16).toUpperCase().padStart(2, "0"), view("lora", p)]; }),
     bursts.length ? "No LoRa packets yet. Other signals are in the next table." : "No LoRa packets for these filters yet.");
+  const heard = new Map();
+  for (const p of lora) if (p.sender != null) {                        // newest first
+    const h = heard.get(p.sender) || { last: p.time, packets: new Set(), best: null };
+    h.packets.add(p.packet); if (p.hops === 0) h.best = Math.max(h.best ?? -Infinity, p.snr_db);
+    heard.set(p.sender, h);
+  }
+  $("nodesCard").hidden = !heard.size;
+  table("nodes", [["Node"], ["Packets", 1], ["Best SNR heard directly, dB", 1], ["Last heard"]],
+    [...heard].map(([n, h]) => [node(n), h.packets.size, h.best == null ? "only repeated" : h.best.toFixed(1), clock(h.last)]), "");
   table("bursts", [["Time"], ["MHz", 1], ["Width, kHz", 1], ["Length, ms", 1], ["SNR, dB", 1], ["Label"], [""]],
     bursts.slice(0, 300).map(b => [clock(b.time), mhz(b.freq_hz), khz(b.bw_hz), b.continuous ? "always on" : b.duration_ms.toFixed(1), b.snr_db.toFixed(1), b.label, b.recorded ? view("burst", b) : "not kept"]),
     "No other signals for these filters yet. Only sweeps record them.");
@@ -284,7 +301,7 @@ function tables(lora, bursts) {
 async function open(kind, row) {
   shown = { kind, row };
   $("detailTitle").textContent = kind === "lora" ? `${row.network}, ${mhz(row.freq_hz)} MHz` : `Signal at ${mhz(row.freq_hz)} MHz`;
-  $("detailText").textContent = kind === "lora" ? `${clock(row.time)}. SF${row.sf}, ${khz(row.bw)} kHz, SNR ${row.snr_db.toFixed(1)} dB.` : `${clock(row.time)}. ${khz(row.bw_hz)} kHz wide, ${row.continuous ? "always on" : row.duration_ms.toFixed(1) + " ms long"}, SNR ${row.snr_db.toFixed(1)} dB.`;
+  $("detailText").textContent = kind === "lora" ? `${clock(row.time)}. SF${row.sf}, ${khz(row.bw)} kHz, SNR ${row.snr_db.toFixed(1)} dB.${row.sender == null ? "" : ` From ${node(row.sender)} to ${node(row.receiver)}${row.hops == null ? "" : row.hops ? `, repeated ${row.hops} time${row.hops > 1 ? "s" : ""} on the way` : ", received directly"}.`}` : `${clock(row.time)}. ${khz(row.bw_hz)} kHz wide, ${row.continuous ? "always on" : row.duration_ms.toFixed(1) + " ms long"}, SNR ${row.snr_db.toFixed(1)} dB.`;
   $("labelBox").hidden = kind === "lora"; $("labelBox").style.display = kind === "lora" ? "none" : "";
   $("detailLabel").value = row.label || "";
   $("find").href = "/df?" + new URLSearchParams(kind === "lora" ? { freq: mhz(row.freq_hz), bw: khz(row.bw), sf: row.sf } : { freq: mhz(row.freq_hz), bw: Math.max(5, Math.min(500, khz(row.bw_hz))) });

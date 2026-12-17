@@ -42,6 +42,7 @@ class Detection:
     power_db: float = 0.0   # received power relative to the converter's full scale
     sync: int | None = None
     verified: bool = False   # sync word followed by the LoRa down-chirps
+    header: dict | None = None   # Meshtastic sender, receiver and so on
 
     @property
     def network(self):
@@ -189,12 +190,13 @@ def scan(x, presets, fs, limit=None, pool=None, recent=()):
     for d in found:
         # Payload chirps can imitate a short packet with other settings: ignore weaker
         # matches of a different kind inside a stronger packet, and repeats of one preamble.
+        # (Preambles run to 16 symbols, and no packet is shorter than 20.)
         for k in (*recent, *keep):
             sym = 2**k.sf * fs / k.bw
             after = (d.sample - k.sample) / sym
             same = (d.sf, d.bw) == (k.sf, k.bw)
             if (abs(d.offset_hz - k.offset_hz) < (d.bw + k.bw) * (0.5 if same else 0.75)
-                    and -12 < after < (12 if same else 80) and (same or d.score <= k.score)):
+                    and -12 < after < (20 if same else 80) and (same or d.score <= k.score)):
                 break
         else:
             keep.append(d)

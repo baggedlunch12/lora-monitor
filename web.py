@@ -180,7 +180,7 @@ class Data:
         since = "" if not hours else (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
         one = lambda sql: (self.query(sql, (since,)) or [{"n": 0}])[0]["n"]
         return {
-            "lora": self.query("SELECT id, time, freq_hz, sf, bw, snr_db, sync, network, airtime_ms FROM "
+            "lora": self.query("SELECT id, time, freq_hz, sf, bw, snr_db, sync, network, airtime_ms, sender, receiver, packet, hops, relay FROM "
                                "detections WHERE time >= ? ORDER BY time DESC LIMIT 2000", (since,)),
             "lora_total": one("SELECT count(*) n FROM detections WHERE time >= ?"),
             "bursts": self.query("SELECT id, time, freq_hz, bw_hz, duration_ms, snr_db, continuous, label, "

@@ -240,7 +240,8 @@ class Web(unittest.TestCase):
         db.close()
         for _ in range(2):
             store = Store(old, 10)
-            self.assertEqual(store.db.execute("SELECT count(*), max(power_dbfs) FROM detections").fetchone(), (1, None))
+            self.assertEqual(store.db.execute("SELECT count(*), max(power_dbfs), max(sender) FROM detections").fetchone(),
+                             (1, None, None))
             store.db.close()
 
 
