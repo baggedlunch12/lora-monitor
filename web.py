@@ -5,6 +5,7 @@
   ./web.py --lan      also from other devices on your network (there is no password)
   ./web.py --demo     try it with simulated signals, kept apart from real ones
   ./web.py --gps /dev/ttyUSB0    if the GPS is not found by itself
+  ./web.py --radio kraken        use a KrakenSDR instead of the B205mini
 """
 import argparse
 import base64
@@ -27,7 +28,7 @@ from scipy.fft import fft
 from df import MAX_KHZ
 from dfsession import DemoWorld, DfSession
 from gps import Gps
-from monitor import BANDS, DATA, LOW, STEP, Store
+from monitor import BANDS, DATA, LOW, RADIOS, STEP, Store, limits
 from survey import RANGES, parse_range
 
 HERE = Path(__file__).resolve().parent
@@ -44,8 +45,8 @@ def number(req, name, low, high):
 class Collector:
     """Runs monitor.py, survey.py or df.py, one at a time."""
 
-    def __init__(self, data, session):
-        self.session = session
+    def __init__(self, data, session, radio="b205"):
+        self.session, self.radio = session, radio
         self.data, self.proc, self.mode, self.since = data, None, None, None
         self.log, self.lock = deque(maxlen=200), threading.Lock()
         self.spectra, self.count = [], 0           # the newest spectra, and how many there have been
@@ -55,6 +56,7 @@ class Collector:
 
     def start(self, req):
         gain = number({"gain": 50, **req}, "gain", 0, 76)
+        (low, high), _, _ = limits(self.radio)
         target = None
         if req.get("mode") == "monitor":
             args, mode = ["monitor.py"], "monitoring all bands"
@@ -65,7 +67,7 @@ class Collector:
                 mode = f"monitoring {req['band']}"
         elif req.get("mode") == "survey":
             text = str(req.get("range") or "915")
-            parse_range(text)
+            parse_range(text, self.radio)
             args, mode = ["survey.py", "--range", text], f"sweeping {text} MHz"
             if text in RANGES:
                 mode = "sweeping {:g}–{:g} MHz".format(*RANGES[text])
@@ -73,7 +75,7 @@ class Collector:
                 args.append("--fast")
                 mode += " (fast)"
         elif req.get("mode") == "df":
-            target = df_target(req)
+            target = df_target(req, self.radio)
             args = ["df.py", "--freq", str(target[0]), "--bw", str(target[1])]
             args += ["--sf", str(target[2])] if target[2] else []
             mode = f"following {target[0]:g} MHz"
@@ -90,7 +92,7 @@ class Collector:
                 self.session.begin(*target, gain)
             self.proc = subprocess.Popen(
                 [sys.executable, "-u", str(HERE / args[0]), *args[1:], "--gain", str(gain),
-                 "--data", str(self.data)],
+                 "--radio", self.radio, "--data", str(self.data)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             self.mode, self.since = mode, datetime.now(timezone.utc).isoformat()
             threading.Thread(target=self.follow, args=(self.proc,), daemon=True).start()
@@ -131,20 +133,26 @@ class Collector:
             self.proc.stdin.close()
 
 
-def df_target(req):
+def df_target(req, radio="b205"):
     sf = int(req["sf"]) if req.get("sf") else None
     if sf is not None and not 5 <= sf <= 12:
         raise ValueError("SF must be 5 to 12")
     if float(req["bw"]) > MAX_KHZ:
         raise ValueError(f"this Pi can follow at most {MAX_KHZ} kHz" + ("" if sf else
                          f": for a wider signal, use {MAX_KHZ} kHz inside it"))
-    return number(req, "freq", 70, 6000), number(req, "bw", 5, MAX_KHZ), sf
+    (low, high), _, _ = limits(radio)
+    return number(req, "freq", low, high), number(req, "bw", 5, MAX_KHZ), sf
 
 
-def radio_present():
+RADIO_NAMES = {"b205": "B205mini", "kraken": "KrakenSDR"}
+VENDORS = {"b205": ("2500", "3923"),        # Ettus Research, National Instruments
+           "kraken": ("0bda",)}             # Realtek, maker of the RTL2832 in each channel
+
+
+def radio_present(radio="b205"):
     for f in Path("/sys/bus/usb/devices").glob("*/idVendor"):
         try:
-            if f.read_text().strip() in ("2500", "3923"):     # Ettus Research, National Instruments
+            if f.read_text().strip() in VENDORS[radio]:
                 return True
         except OSError:
             pass
@@ -282,7 +290,9 @@ class Handler(BaseHTTPRequestHandler):
                 c, running = app.collector, app.collector.running()
                 return self.reply({
                     "running": running, "mode": c.mode if running else None, "since": c.since if running else None,
-                    "log": list(c.log)[-60:], "radio": radio_present(), "demo": app.demo, "temp_c": temperature(),
+                    "log": list(c.log)[-60:], "radio": radio_present(app.collector.radio),
+                    "radio_name": RADIO_NAMES[app.collector.radio], "gain_max": limits(app.collector.radio)[2],
+                    "demo": app.demo, "temp_c": temperature(),
                     "free_gb": shutil.disk_usage(app.data.root).free / 1e9, "labels": LABELS,
                     "bands": {k: v["freq"] for k, v in BANDS.items()}, "ranges": RANGES})
             if url.path == "/api/spectrum":
@@ -314,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/start":
                 if app.world and req.get("mode") == "df":
                     gain = number({"gain": 50, **req}, "gain", 0, 76)
-                    app.session.begin(*df_target(req), gain)
+                    app.session.begin(*df_target(req, app.collector.radio), gain)
                     app.world.start(gain)
                 elif app.demo:
                     raise ValueError("this is the demo: run ./web.py without --demo to use the radio")
@@ -355,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, data, demo=False, gps=None):
+    def __init__(self, address, data, demo=False, gps=None, radio="b205"):
         super().__init__(address, Handler)
         data.mkdir(parents=True, exist_ok=True)
         Store(data, 5000).db.close()               # creates or updates the database
@@ -366,7 +376,7 @@ class Server(ThreadingHTTPServer):
         self.session = DfSession(database, self.world or Gps(database, gps).start())
         if self.world:
             self.world.attach(self.session)
-        self.data, self.demo, self.collector = Data(data), demo, Collector(data, self.session)
+        self.data, self.demo, self.collector = Data(data), demo, Collector(data, self.session, radio)
 
     def following(self):
         if self.world:
@@ -385,6 +395,7 @@ def main():
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--gps", metavar="DEVICE", help="serial port of the GPS")
+    ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
     a = ap.parse_args()
     data = a.data
     if a.demo:
@@ -393,7 +404,7 @@ def main():
         if not (data / "detections.db").exists():
             print("making simulated signals, about two minutes...", flush=True)
             demo(data)
-    server = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), data, a.demo, a.gps)
+    server = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), data, a.demo, a.gps, a.radio)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())
     print(f"http://{socket.gethostname() + '.local' if a.lan else 'localhost'}:{a.port}  (Ctrl+C to stop)",
           flush=True)

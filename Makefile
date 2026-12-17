@@ -7,5 +7,6 @@ test: kernel.so
 	python3 test_survey.py
 	python3 test_df.py
 	python3 test_web.py
+	python3 test_kraken.py
 
 .PHONY: test

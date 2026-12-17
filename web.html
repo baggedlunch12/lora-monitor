@@ -183,9 +183,13 @@ async function loadStatus() {
   const hot = s.temp_c >= 80;
   $("status").replaceChildren(
     item(s.running ? "good" : "", s.running ? `Running: ${s.mode}` : "Stopped"),
-    item(s.radio ? "good" : "warn", s.radio ? "Radio connected" : "No radio on USB"),
+    item(s.radio ? "good" : "warn", s.radio ? `${s.radio_name} connected` : `No ${s.radio_name} on USB`),
     ...(s.temp_c ? [item(hot ? "bad" : "good", `Pi ${Math.round(s.temp_c)} °C${hot ? ", too hot" : ""}`)] : []),
     el("span", {}, `${Math.round(s.free_gb)} GB free`));
+  if ($("gain").max != s.gain_max) {            // the KrakenSDR goes up to 49.6 dB, the B205mini 76
+    $("gain").max = s.gain_max;
+    if (+$("gain").value > s.gain_max) $("gain").value = Math.min(40, s.gain_max);
+  }
   $("go").textContent = s.running ? "Stop" : "Start";
   $("go").classList.toggle("primary", !s.running);
   $("go").disabled = s.demo;
@@ -432,7 +436,7 @@ $("controls").onsubmit = async e => {
     else {
       await api("/api/start", { mode: $("mode").value, band: $("band").value, range: $("range").value === "custom" ? $("custom").value : $("range").value, fast: $("fast").checked, gain: $("gain").value });
       await new Promise(r => setTimeout(r, 2500)); await loadStatus();
-      if (!status.running) $("message").textContent = status.log.find(l => /could not|error|cannot/i.test(l)) ? "It stopped right away. " + (status.radio ? "See the activity log." : "The Pi can't see the radio: check it is in a blue USB 3 port.") : "It has already finished. See the activity log.";
+      if (!status.running) $("message").textContent = status.log.find(l => /could not|error|cannot/i.test(l)) ? "It stopped right away. " + (status.radio ? "See the activity log." : status.radio_name === "KrakenSDR" ? "The Pi can't see the KrakenSDR: check its 5 V supply and data cable." : "The Pi can't see the radio: check it is in a blue USB 3 port.") : "It has already finished. See the activity log.";
     }
   } catch (err) { $("message").textContent = err.message; }
   $("go").disabled = false; loadStatus();

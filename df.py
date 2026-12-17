@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 from scipy.fft import fft
 from lora_dsp import channelize, detect, identify
-from monitor import DATA, Radio, Store
+from monitor import DATA, RADIOS, Store, limits, open_radio
 
 HOP = 0.5
 MAX_KHZ = 500         # as wide as a Pi 4 can follow without falling behind
@@ -174,10 +174,12 @@ def main():
     ap.add_argument("--bw", type=float, required=True, help="kHz")
     ap.add_argument("--sf", type=int, choices=range(5, 13))
     ap.add_argument("--gain", type=float, default=50)
+    ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
     ap.add_argument("--data", type=Path, default=DATA)
     a = ap.parse_args()
-    if not 5 <= a.bw <= MAX_KHZ or not 70 <= a.freq <= 6000:
-        ap.error(f"need 5-{MAX_KHZ} kHz and 70-6000 MHz")
+    (low, high), _, _ = limits(a.radio)
+    if not 5 <= a.bw <= MAX_KHZ or not low <= a.freq <= high:
+        ap.error(f"need 5-{MAX_KHZ} kHz and {low}-{high} MHz")
     finder, store = Finder(a.bw * 1000, a.sf), Store(a.data, 5000)
     commands = queue.Queue()
 
@@ -188,15 +190,15 @@ def main():
             except (ValueError, KeyError, TypeError):
                 pass
     threading.Thread(target=listen, daemon=True).start()
-    radio, gain, skip = Radio(a.gain), a.gain, 0
+    radio = open_radio(a.radio, a.gain)
+    gain, skip = radio.gain, 0
     centre = round(a.freq * 1e6) - finder.offset
     print(f"following {a.freq:g} MHz, {a.bw:g} kHz wide", flush=True)
     try:
         for block in radio.blocks(centre, finder.fs, hop_s=HOP):
             now = time.time()
             while not commands.empty():
-                gain, skip = commands.get(), 2         # blocks already on their way have the old gain
-                radio.usrp.set_rx_gain(gain)
+                gain, skip = radio.set_gain(commands.get()), 2    # blocks on their way have the old gain
                 finder.clear()
             if skip or block is None:
                 skip = max(0, skip - 1)

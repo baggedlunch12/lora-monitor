@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Sweep wide ranges with a USRP B205mini; record every burst and recognise any LoRa.
+"""Sweep wide ranges with a USRP B205mini or a KrakenSDR; record every burst and recognise any LoRa.
 
   ./survey.py                        sweep 902-928 MHz over and over
   ./survey.py --range 433 --range 868 --fast
   ./survey.py --range 420-450        any range in MHz (needs a suitable antenna)
+  ./survey.py --radio kraken         KrakenSDR: 24-1766 MHz, 2 MHz at a time
   ./survey.py --file x.sc16 --freq 915 --rate 4    replay 16-bit IQ (MHz, MS/s)
   ./survey.py --report
 """
@@ -18,7 +19,7 @@ import numpy as np
 from scipy.fft import fft
 from bursts import USABLE, blind_lora, find_bursts
 from lora_dsp import channelize, scan
-from monitor import DATA, HOP_S, Radio, Store, cut, prune, read_file, save_clip, spectrum
+from monitor import DATA, HOP_S, RADIOS, Store, limits, open_radio, cut, prune, read_file, save_clip, spectrum
 
 RANGES = {"915": (902.0, 928.0), "433": (433.05, 434.79), "868": (863.0, 870.0),
           "2.4g": (2400.0, 2483.5)}
@@ -31,8 +32,10 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS bursts(
  snr_db REAL, continuous INTEGER, label TEXT, clip TEXT)"""
 
 
-def rate_for(mhz):
+def rate_for(mhz, max_rate=6_500_000):
     """Sample rates that are whole multiples of the LoRa bandwidths used there."""
+    if max_rate < 4_000_000:
+        return 2_000_000           # KrakenSDR
     return 6_500_000 if mhz > 2000 else 4_000_000
 
 
@@ -41,9 +44,10 @@ def presets(fs):
     return [(sf, bw) for bw in bws for sf in range(7, 13) if fs % bw == 0 and fs / bw >= 4]
 
 
-def steps(low, high):
+def steps(low, high, max_rate=6_500_000):
     """Centre frequencies in Hz covering low..high MHz, overlapping so edges are not missed."""
-    usable, step = rate_for(low) * USABLE / 1e6, rate_for(low) * 0.7 / 1e6
+    fs = rate_for(low, max_rate)
+    usable, step = fs * USABLE / 1e6, fs * 0.7 / 1e6
     count = max(1, int(np.ceil((high - low - usable) / step)) + 1)
     first = (low + high) / 2 - step * (count - 1) / 2
     return [round((first + i * step) * 1e6) for i in range(count)]
@@ -124,24 +128,28 @@ def report(root):
         print("  {:9.1f} MHz  x{:<5} {:7.0f} kHz wide {:8.1f} ms  max SNR {:5.1f}  always-on {}".format(*row))
 
 
-def parse_range(text):
+def parse_range(text, radio="b205"):
     if text.lower() in RANGES:
-        return RANGES[text.lower()]
-    try:
-        low, high = map(float, text.split("-"))
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"use {', '.join(RANGES)} or LOW-HIGH in MHz") from None
-    if not 70 <= low < high <= 6000:
-        raise argparse.ArgumentTypeError("the B205mini covers 70-6000 MHz")
+        low, high = RANGES[text.lower()]
+    else:
+        try:
+            low, high = map(float, text.split("-"))
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"use {', '.join(RANGES)} or LOW-HIGH in MHz") from None
+    (bottom, top), _, _ = limits(radio)
+    if not bottom <= low < high <= top:
+        name = "the KrakenSDR" if radio == "kraken" else "the B205mini"
+        raise argparse.ArgumentTypeError(f"{name} covers {bottom}-{top} MHz")
     return low, high
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--range", type=parse_range, action="append", help="repeat for several")
+    ap.add_argument("--range", action="append", help="repeat for several")
+    ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
     ap.add_argument("--sweeps", type=int, default=0, help="stop after this many (default: never)")
     ap.add_argument("--fast", action="store_true", help="sweep quicker, but miss LoRa below the noise")
-    ap.add_argument("--gain", type=float, default=50, help="receive gain, 0-76 dB (default 50)")
+    ap.add_argument("--gain", type=float, default=50, help="receive gain, 0-76 dB (KrakenSDR 0-49.6; default 50)")
     ap.add_argument("--file", type=Path)
     ap.add_argument("--freq", type=float, help="centre of --file in MHz")
     ap.add_argument("--rate", type=float, default=4, help="rate of --file in MS/s (4, or 6.5)")
@@ -152,6 +160,10 @@ def main():
     a = ap.parse_args()
     if a.report:
         return report(a.data)
+    try:
+        ranges = [parse_range(r, a.radio) for r in a.range or ["915"]]
+    except argparse.ArgumentTypeError as e:
+        ap.error(str(e))
     if a.file and not a.freq:
         ap.error("--file needs --freq")
     try:
@@ -164,12 +176,12 @@ def main():
                         found, lora = survey.capture(x, round(a.freq * 1e6), fs, t0 + i * HOP_S)
                         print(f"{i * HOP_S:4} s: {len(found)} bursts, {len(lora)} LoRa", flush=True)
                 return
-            radio, done = Radio(a.gain), 0
-            survey.store.gain = a.gain
+            radio, done = open_radio(a.radio, a.gain), 0
+            survey.store.gain = radio.gain
             while not a.sweeps or done < a.sweeps:
-                for low, high in a.range or [RANGES["915"]]:
-                    for centre in steps(low, high):
-                        t0, fs = time.time(), rate_for(low)
+                for low, high in ranges:
+                    for centre in steps(low, high, radio.max_rate):
+                        t0, fs = time.time(), rate_for(low, radio.max_rate)
                         for x in radio.blocks(centre, fs, HOP_S):
                             if x is not None:
                                 if a.spectrum:

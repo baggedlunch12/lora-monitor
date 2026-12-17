@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Detect, identify and collect LoRa transmissions with a USRP B205mini (receive only).
+"""Detect, identify and collect LoRa transmissions with a USRP B205mini or a KrakenSDR (receive only).
 
   ./monitor.py                       cycle through all US bands
   ./monitor.py --band meshtastic     stay on one band
+  ./monitor.py --radio kraken        use a KrakenSDR instead of the B205mini
   ./monitor.py --file x.sc16 --band meshtastic   replay a recording
   ./monitor.py --report              summarise what has been collected
 """
@@ -207,8 +208,29 @@ def process(blocks, band, store, pool, t0):
     return count
 
 
+RADIOS = ("b205", "kraken")
+
+
+def open_radio(name, gain):
+    """The B205mini (Radio) or a KrakenSDR; both are used the same way."""
+    if name == "kraken":
+        from kraken import Kraken
+        return Kraken(gain)
+    return Radio(gain)
+
+
+def limits(name):
+    """Tuning range in MHz, highest sample rate and highest gain of a radio, without opening it."""
+    if name == "kraken":
+        from kraken import GAIN_MAX, MAX_RATE, RANGE_MHZ
+        return RANGE_MHZ, MAX_RATE, GAIN_MAX
+    return Radio.range_mhz, Radio.max_rate, Radio.gain_max
+
+
 class Radio:
     """Receive-only use of a USRP B2xx on its RX2 port."""
+
+    range_mhz, max_rate, gain_max = (70, 6000), 6_500_000, 76
 
     def __init__(self, gain):
         images = sorted(Path("/usr/share/uhd").glob("*/images"))
@@ -223,8 +245,13 @@ class Radio:
         except RuntimeError as e:
             sys.exit(f"Could not open the USRP ({e}).\nCheck it is in a blue USB 3 port: uhd_find_devices")
         self.usrp.set_rx_antenna("RX2")
-        self.usrp.set_rx_gain(gain)
+        self.set_gain(gain)
         self.rx = None
+
+    def set_gain(self, gain):
+        self.usrp.set_rx_gain(gain)
+        self.gain = gain
+        return gain
 
     def blocks(self, freq, fs, seconds=None, hop_s=HOP_S):
         """Yield blocks tuned to freq. On overload, lose whole blocks instead of stalling."""
@@ -319,7 +346,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--band", choices=BANDS)
     ap.add_argument("--dwell", type=float, default=60, help="seconds per band when cycling")
-    ap.add_argument("--gain", type=float, default=50, help="receive gain, 0-76 dB (default 50)")
+    ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
+    ap.add_argument("--gain", type=float, default=50, help="receive gain, 0-76 dB (KrakenSDR 0-49.6; default 50)")
     ap.add_argument("--file", type=Path, help="16-bit IQ at the band's rate (1 MS/s; lorawan 2 MS/s)")
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--max-mb", type=int, default=5000, help="space for saved clips")
@@ -337,7 +365,8 @@ def main():
                 with a.file.open("rb") as fh:
                     print(process(read_file(fh, BANDS[a.band]["rate"]), a.band, store, pool, time.time()), "detections")
                 return
-            radio, store.gain = Radio(a.gain), a.gain
+            radio = open_radio(a.radio, a.gain)
+            store.gain = radio.gain
             while True:
                 for band in [a.band] if a.band else BANDS:
                     print(f"listening: {band} {BANDS[band]['freq'] / 1e6:.3f} MHz", flush=True)

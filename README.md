@@ -1,9 +1,10 @@
 # LoRa monitor
 
 Detects, identifies and records LoRa transmissions in the US 902–928 MHz band with an
-Ettus USRP B205mini on a Raspberry Pi 4. It only receives. Messages are not decoded.
+Ettus USRP B205mini or a KrakenSDR on a Raspberry Pi 4. It only receives. Messages are not decoded.
 
-Status: the monitor receives and identifies real Meshtastic packets with a B205mini. LoRaWAN and MeshCore
+Status: the monitor receives and identifies real Meshtastic packets with a B205mini and with a
+KrakenSDR. LoRaWAN and MeshCore
 have only been tested on simulated packets, and so have GPS and finding a transmitter with a
 directional antenna.
 
@@ -16,6 +17,25 @@ directional antenna.
     make test                        # simulated signals, no radio needed
 
 Connect a 902–928 MHz antenna to **RX2**, and the radio to a blue USB 3 port.
+
+## KrakenSDR
+
+Every program takes `--radio kraken` to use a KrakenSDR instead of the B205mini:
+
+    sudo apt install librtlsdr0
+    ./monitor.py --radio kraken --band meshtastic --gain 40
+    ./web.py --lan --radio kraken
+
+- Give it its own 5 V supply of at least 2.4 A on the power port; the data port carries no power.
+- Only channel CH0 (serial 1000) is used, as a single receiver. The five channels are not yet
+  kept in step, so the KrakenSDR cannot find a direction by itself: direction finding works as
+  with the B205mini, by pointing a directional antenna connected to CH0.
+- It covers 24–1766 MHz and up to 2.4 MS/s, so `survey.py` steps 2 MHz at a time (more steps
+  than the B205mini) and cannot reach 2.4 GHz. Gain is 0–49.6 dB, in the tuner's own steps.
+- Samples are 8-bit, against 12-bit on the B205mini, so a strong nearby node limits how weak a
+  signal can still be heard. The B205mini also has the better front end; use it where it matters.
+- The library unloads the TV-tuner driver by itself. It prints `PLL not locked!` once as it sets
+  up the radio, before tuning to the band; that one is harmless.
 
 ## Sweeping wider ranges
 
@@ -80,7 +100,7 @@ matched to packets by time.
 
 ## Files
 
-`lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
+`monitor.py` and `kraken.py` run the B205mini and the KrakenSDR, `lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
 with unknown settings, `web.py`, `web.html` and `df.html` are the web pages,
 `decode.py` reads Meshtastic headers, `df.py` and `dfsession.py` do the direction finding, `gps.py` reads the GPS, and `synth.py` makes test signals.
 
