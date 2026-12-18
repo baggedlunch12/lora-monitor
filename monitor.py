@@ -220,23 +220,33 @@ def process(blocks, band, store, pool, t0):
     return count
 
 
-RADIOS = ("b205", "kraken")
+RADIOS = ("b205", "kraken", "rtlsdr", "hackrf")
+RADIO_NAMES = {"b205": "B205mini", "kraken": "KrakenSDR", "rtlsdr": "RTL-SDR", "hackrf": "HackRF"}
+RADIO_HELP = "b205 (default), kraken, rtlsdr or hackrf"
+
+
+def radio_class(name):
+    if name == "kraken":
+        from kraken import Kraken
+        return Kraken
+    if name == "rtlsdr":
+        from kraken import RtlSdr
+        return RtlSdr
+    if name == "hackrf":
+        from sdr import HackRF
+        return HackRF
+    return Radio
 
 
 def open_radio(name, gain):
-    """The B205mini (Radio) or a KrakenSDR; both are used the same way."""
-    if name == "kraken":
-        from kraken import Kraken
-        return Kraken(gain)
-    return Radio(gain)
+    """The B205mini, a KrakenSDR, an RTL-SDR or a HackRF; all are used the same way."""
+    return radio_class(name)(gain)
 
 
 def limits(name):
     """Tuning range in MHz, highest sample rate and highest gain of a radio, without opening it."""
-    if name == "kraken":
-        from kraken import GAIN_MAX, MAX_RATE, RANGE_MHZ
-        return RANGE_MHZ, MAX_RATE, GAIN_MAX
-    return Radio.range_mhz, Radio.max_rate, Radio.gain_max
+    c = radio_class(name)
+    return c.range_mhz, c.max_rate, c.gain_max
 
 
 class Radio:
@@ -358,8 +368,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--band", choices=BANDS)
     ap.add_argument("--dwell", type=float, default=60, help="seconds per band when cycling")
-    ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
-    ap.add_argument("--gain", type=float, default=50, help="receive gain, 0-76 dB (KrakenSDR 0-49.6; default 50)")
+    ap.add_argument("--radio", choices=RADIOS, default="b205", help=RADIO_HELP)
+    ap.add_argument("--gain", type=float, default=50,
+                    help="receive gain in dB (default 50): B205mini 0-76, KrakenSDR and RTL-SDR 0-49.6, HackRF 0-102")
     ap.add_argument("--file", type=Path, help="16-bit IQ at the band's rate (1 MS/s; lorawan 2 MS/s)")
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--max-mb", type=int, default=5000, help="space for saved clips")

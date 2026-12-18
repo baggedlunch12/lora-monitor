@@ -57,7 +57,7 @@ td, th { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); } td:last
 </head>
 <body>
 <main>
-  <header class="row between wide"><h1>Find a signal</h1><a href="/">Back to the monitor</a></header>
+  <header class="row between wide"><h1>Planchette <small>· find a signal</small></h1><a href="/">Back to SilentVane</a></header>
   <div class="card banner wide" id="demo" hidden>Practice mode: the transmitter, position and antenna are simulated. “Move to a new spot” walks you to the next place.</div>
 
   <section class="card wide">
@@ -185,7 +185,9 @@ async function poll() {
   $("step").textContent = arr ? (circle ? "Compass direction from the centre of the circle to ANT0. Keep the array still." : "Compass direction the line faces, ANT0 on your left. Point it roughly at the signal: a line cannot tell front from back.")
     : s.message || (s.armed ? (lora ? "The next packet will be used for this direction." : "Measuring for about 2 seconds.") : "Set this to your compass reading, hold the antenna still, then press the button.");
   const c = s.calibration;
-  $("arrayNote").hidden = $("calNote").hidden = !arr;
+  $("calNote").hidden = !arr;
+  $("arrayNote").hidden = false;
+  if (!arr) $("arrayNote").textContent = "Automatic bearings need a KrakenSDR with its five antennas. With this radio, use a directional antenna: point it, measure, and turn it until the signal is strongest.";
   if (arr) {
     $("arrayNote").textContent = `Antennas: ${circle ? `a circle of 5, ${+(arr.size * 100).toFixed(1)} cm radius, ANT1–ANT4 clockwise from ANT0 seen from above` : `a line of 5, ${+(arr.size * 100).toFixed(1)} cm apart`}; all five cables the same length. Each packet gives a bearing by itself. Turned the array? Clear the bearings.`;
     $("calNote").textContent = c && fresh ? `Calibrated ${Math.max(0, Math.round(s.now - c.calibrated))} s ago; channels match ${c.alike >= 0.9 ? "well" : "poorly"} (${c.alike}).` : "";

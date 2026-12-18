@@ -19,7 +19,7 @@ import numpy as np
 from scipy.fft import fft
 from bursts import USABLE, blind_lora, find_bursts
 from lora_dsp import channelize, scan
-from monitor import DATA, HOP_S, RADIOS, Store, limits, open_radio, cut, prune, read_file, save_clip, spectrum
+from monitor import DATA, HOP_S, RADIO_HELP, RADIO_NAMES, RADIOS, Store, limits, open_radio, cut, prune, read_file, save_clip, spectrum
 
 RANGES = {"915": (902.0, 928.0), "433": (433.05, 434.79), "868": (863.0, 870.0),
           "2.4g": (2400.0, 2483.5)}
@@ -138,15 +138,14 @@ def parse_range(text, radio="b205"):
             raise argparse.ArgumentTypeError(f"use {', '.join(RANGES)} or LOW-HIGH in MHz") from None
     (bottom, top), _, _ = limits(radio)
     if not bottom <= low < high <= top:
-        name = "the KrakenSDR" if radio == "kraken" else "the B205mini"
-        raise argparse.ArgumentTypeError(f"{name} covers {bottom}-{top} MHz")
+        raise argparse.ArgumentTypeError(f"the {RADIO_NAMES[radio]} covers {bottom}-{top} MHz")
     return low, high
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--range", action="append", help="repeat for several")
-    ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
+    ap.add_argument("--radio", choices=RADIOS, default="b205", help=RADIO_HELP)
     ap.add_argument("--sweeps", type=int, default=0, help="stop after this many (default: never)")
     ap.add_argument("--fast", action="store_true", help="sweep quicker, but miss LoRa below the noise")
     ap.add_argument("--gain", type=float, default=50, help="receive gain, 0-76 dB (KrakenSDR 0-49.6; default 50)")

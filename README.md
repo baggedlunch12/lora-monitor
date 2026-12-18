@@ -1,12 +1,15 @@
 # SilentVane
 
-Detects, decodes, records and locates LoRa transmissions in the US 902–928 MHz band with an
-Ettus USRP B205mini or a KrakenSDR on a Raspberry Pi 4. It only receives.
+Detects, decodes, records and locates LoRa transmissions in the US 902–928 MHz band on a
+Raspberry Pi 4. It only receives. It works with a KrakenSDR, an RTL-SDR, a HackRF or an Ettus
+USRP B205mini; **Planchette**, its direction finding, takes bearings with the KrakenSDR's five
+antennas (with any other radio, it guides a hunt with a directional antenna).
 
 Status: the monitor receives, decodes and decrypts real Meshtastic packets (default channel) with
 a B205mini and with a KrakenSDR. LoRaWAN and MeshCore have only been tested on simulated packets,
 and so have GPS, finding a transmitter with a directional antenna, and the KrakenSDR's bearings
-against a transmitter in a known direction.
+against a transmitter in a known direction. The RTL-SDR and HackRF drivers are tested against
+simulated radios only: no RTL-SDR dongle or HackRF has been tried yet.
 
     sudo apt install uhd-host python3-uhd python3-numpy python3-scipy gcc make libfftw3-dev
     sudo uhd_images_downloader -t b2xx
@@ -94,6 +97,22 @@ Tested in simulation for SF7–12 at 62.5, 125, 250 and 500 kHz; on the air, so 
 250 kHz (Meshtastic LongFast). 41.67 kHz is not supported. One channel is watched at a time
 (a band of 1–2 MHz), not the whole 26 MHz band at once.
 
+## Other radios
+
+| Radio | `--radio` | Covers | Rate here | Gain | Needs |
+|---|---|---|---|---|---|
+| KrakenSDR | `kraken` | 24–1766 MHz | 2.4 MS/s | 0–49.6 dB | `librtlsdr0` |
+| RTL-SDR dongle (Blog V3/V4, NooElec…) | `rtlsdr` | 24–1766 MHz | 2.4 MS/s | 0–49.6 dB | `librtlsdr0` |
+| HackRF One | `hackrf` | 1–6000 MHz | 6.5 MS/s | 0–102 dB (LNA, then VGA) | `python3-soapysdr soapysdr-module-hackrf` |
+| B205mini | `b205` | 70–6000 MHz | 6.5 MS/s | 0–76 dB | `uhd-host python3-uhd` |
+
+- The RTL-SDR is used exactly as one KrakenSDR channel is, so what is said above about 8-bit
+  samples and 2 MHz survey steps holds for it too.
+- The HackRF's own amplifier stays off, so a strong nearby transmitter cannot damage it. Below
+  4 MS/s it runs at 4 MS/s and the samples are filtered and thinned on the Pi, since its filters
+  are made for 2–20 MS/s; that costs about a third of one core.
+- Other SoapySDR radios (Airspy, SDRplay, LimeSDR, PlutoSDR) each need a few lines in `sdr.py`.
+
 ## Starting it
 
 Once, to put the `silentvane` command on the path (it runs from any folder):
@@ -102,20 +121,23 @@ Once, to put the `silentvane` command on the path (it runs from any folder):
 
 Then:
 
-    silentvane start                # detect, collect and decode with the B205mini; prints the address to open
-    silentvane start --kraken       # the same with the KrakenSDR
-    silentvane start --planchette   # Planchette: direction finding with the KrakenSDR array (port 9394)
-    silentvane start --demo         # simulated signals, no radio needed (add --planchette for DF)
-    silentvane status               # what is running, and where to open it
-    silentvane log                  # follow what it prints (--planchette for Planchette's)
-    silentvane restart              # again, with the same options
-    silentvane stop                 # both; --collect or --planchette stops just one
+    silentvane start          # finds the radio plugged in, starts, and opens the page in the browser
+    silentvane start --demo   # simulated signals, no radio needed
+    silentvane status         # is it running, and its address
+    silentvane open           # open the page again
+    silentvane log            # follow what it prints
+    silentvane restart        # again, with the same options
+    silentvane stop
 
-Collecting runs on port 9393 and Planchette on 9394, each in its own process, so with two radios
-(the B205mini collecting, the KrakenSDR finding) both run at once; it refuses to start both on
-the same radio. Other options after `start` go to `web.py` unchanged (`--gps /dev/ttyUSB0`,
-`--size 0.12`, `--port 9400`); `--local` keeps it to this computer only. It runs in the
+Everything is on one page, port 9393: collecting and decoding, and Planchette in its own tab. It
+opens the default browser where there is a screen, and always prints the address (most terminals
+make it clickable); over SSH, open that address on the laptop or phone. It runs in the
 background, so the terminal can be closed.
+
+With several radios plugged in it takes the KrakenSDR first, then the B205mini, HackRF and
+RTL-SDR; `--kraken`, `--b205`, `--hackrf` or `--rtlsdr` chooses. Other options go to `web.py`
+unchanged (`--gps /dev/ttyUSB0`, `--size 0.12`, `--port 9400`); `--local` keeps it to this
+computer only, and `--no-browser` only prints the address.
 
 ## Web page
 
@@ -126,7 +148,7 @@ background, so the terminal can be closed.
 While it collects, the page shows a live spectrum and waterfall. Its tabs: **Overview** (controls,
 spectrum, signals over time), **Messages** (what decoded packets say), **Nodes** (every node heard,
 its name, battery and reported position, and a **Find** link that starts direction finding on it),
-**Packets**, **Other** signals, and **Find** (direction finding). On a phone the tabs sit along
+**Packets**, **Other** signals, and **Planchette** (direction finding). On a phone the tabs sit along
 the bottom. "Add to Home screen" (or Chrome's "Install") opens it like an app.
 
 ### Android app
@@ -142,9 +164,9 @@ Start and stop the monitor, browse signals, view recordings as spectrograms, and
 that are not LoRa. With `--lan`, anyone on your network can do all of that: there is no password,
 so never forward the port to the internet.
 
-## Direction finding
+## Direction finding: Planchette
 
-Open **Find a signal** on the web page (`/df`; practise with `--demo`). Pick a signal, point a
+Open the **Planchette** tab on the web page (`/df`; practise with `--demo`). Pick a signal, point a
 directional antenna, and measure the strength in at least four directions, better eight. The page
 works out the bearing; bearings from two or more places give a location.
 
@@ -193,7 +215,7 @@ matched to packets by time.
 
 ## Files
 
-`monitor.py` and `kraken.py` run the B205mini and the KrakenSDR, `doa.py` turns five channels into a bearing, `lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
+`silentvane` starts and stops it, `monitor.py` runs the B205mini, `kraken.py` the KrakenSDR and RTL-SDR, `sdr.py` the HackRF, `doa.py` turns five channels into a bearing, `lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
 with unknown settings, `web.py`, `web.html` and `df.html` are the web pages,
 `decode.py` turns LoRa symbols into bytes, `protocols.py` reads Meshtastic, MeshCore and LoRaWAN, `nodes.py` lists the nodes heard, `df.py` and `dfsession.py` do the direction finding, `gps.py` reads the GPS, and `synth.py` makes test signals. `android/` is the Android app, `static/` the app manifest and icons, and `hardware/` the KrakenSDR antenna base.
 

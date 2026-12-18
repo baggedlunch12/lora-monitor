@@ -28,7 +28,7 @@ import numpy as np
 from scipy.fft import fft
 from decode import decode
 from lora_dsp import channelize, detect, identify
-from monitor import DATA, RADIOS, Store, limits, open_radio
+from monitor import DATA, RADIO_HELP, RADIOS, Store, limits, open_radio
 from protocols import read, summary
 
 HOP = 0.5
@@ -279,7 +279,7 @@ def main():
     ap.add_argument("--bw", type=float, required=True, help="kHz")
     ap.add_argument("--sf", type=int, choices=range(5, 13))
     ap.add_argument("--gain", type=float, default=50)
-    ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
+    ap.add_argument("--radio", choices=RADIOS, default="b205", help=RADIO_HELP)
     ap.add_argument("--array", choices=("circle", "line", "none"), default="circle",
                     help="KrakenSDR antennas: circle (default), line, or none to use CH0 alone")
     ap.add_argument("--size", type=float, default=0.1, help="circle radius or line spacing, metres (default 0.1)")

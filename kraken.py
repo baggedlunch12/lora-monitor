@@ -1,6 +1,7 @@
 """Receive-only use of a KrakenSDR, or any RTL-SDR, through librtlsdr.
 
-Kraken uses one channel (CH0, serial 1000) as an ordinary receiver. KrakenArray uses all
+Kraken uses one channel (CH0, serial 1000) as an ordinary receiver, and RtlSdr the first
+RTL-SDR dongle it finds. KrakenArray uses all
 five, kept in step: it lines them up and measures their phase differences with the
 KrakenSDR's own noise source, which also disconnects the antennas while it is on.
 """
@@ -57,20 +58,23 @@ class Kraken:
     """Same use as monitor.Radio: blocks() yields complex64 blocks, or None where samples were lost."""
 
     max_rate, range_mhz, gain_max = MAX_RATE, RANGE_MHZ, GAIN_MAX
+    name, serial = "KrakenSDR", "1000"
+    missing = ("No KrakenSDR found. Check its 5 V supply is in the power port and its data port "
+               "is connected: lsusb should list five RTL2838 devices.")
 
-    def __init__(self, gain, serial="1000"):
+    def __init__(self, gain):
         self.lib = library()
         found = devices(self.lib)
         if not found:
-            sys.exit("No KrakenSDR found. Check its 5 V supply is in the power port and its data port "
-                     "is connected: lsusb should list five RTL2838 devices.")
-        index = next((i for i, s, _ in found if s == serial), None)
+            sys.exit(self.missing)
+        index = next((i for i, s, _ in found if s == self.serial), None)
         if index is None:
             index = found[0][0]
-            print(f"warning: no channel with serial {serial}; using serial {found[0][1]}", file=sys.stderr)
+            if self.serial:
+                print(f"warning: no channel with serial {self.serial}; using serial {found[0][1]}", file=sys.stderr)
         self.dev = ctypes.c_void_p()
         if self.lib.rtlsdr_open(ctypes.byref(self.dev), index) < 0:
-            sys.exit("Could not open the KrakenSDR. Is another program using it?")
+            sys.exit(f"Could not open the {self.name}. Is another program using it?")
         atexit.register(self.lib.rtlsdr_close, self.dev)
         count = self.lib.rtlsdr_get_tuner_gains(self.dev, None)
         steps = (ctypes.c_int * max(count, 1))()
@@ -85,7 +89,7 @@ class Kraken:
         tenths = min(self.gains, key=lambda g: abs(g - gain * 10))
         self.lib.rtlsdr_set_tuner_gain(self.dev, tenths)
         if gain > self.gain_max + 0.5:
-            print(f"note: the KrakenSDR's highest gain is {self.gain_max:g} dB", file=sys.stderr)
+            print(f"note: the {self.name}'s highest gain is {self.gain_max:g} dB", file=sys.stderr)
         self.gain = tenths / 10
         return self.gain
 
@@ -93,9 +97,9 @@ class Kraken:
         """Yield blocks tuned to freq. On overload, lose whole blocks instead of stalling."""
         lib, dev = self.lib, self.dev
         if fs > self.max_rate:
-            sys.exit(f"The KrakenSDR cannot run at {fs} samples/s (at most {self.max_rate})")
+            sys.exit(f"The {self.name} cannot run at {fs} samples/s (at most {self.max_rate})")
         if not self.range_mhz[0] <= freq / 1e6 <= self.range_mhz[1]:
-            sys.exit("The KrakenSDR covers {}-{} MHz".format(*self.range_mhz))
+            sys.exit(f"The {self.name} covers {self.range_mhz[0]}-{self.range_mhz[1]} MHz")
         lib.rtlsdr_set_sample_rate(dev, fs)
         if abs(lib.rtlsdr_get_sample_rate(dev) - fs) > 1:
             sys.exit(f"The radio cannot run at {fs} samples/s")
@@ -179,6 +183,13 @@ class Kraken:
                     q.get(timeout=0.1)
                 except queue.Empty:
                     pass
+
+
+class RtlSdr(Kraken):
+    """An ordinary RTL-SDR dongle (RTL-SDR Blog V3 or V4, NooElec and the like): the first one found."""
+
+    name, serial = "RTL-SDR", None
+    missing = "No RTL-SDR found: lsusb should list an RTL2832U or RTL2838 device."
 
 
 SERIALS = ("1000", "1001", "1002", "1003", "1004")    # CH0 to CH4

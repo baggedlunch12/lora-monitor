@@ -5,7 +5,7 @@
   ./web.py --lan      also from other devices on your network (there is no password)
   ./web.py --demo     try it with simulated signals, kept apart from real ones
   ./web.py --gps /dev/ttyUSB0    if the GPS is not found by itself
-  ./web.py --radio kraken        use a KrakenSDR instead of the B205mini
+  ./web.py --radio kraken        use a KrakenSDR instead of the B205mini (also rtlsdr, hackrf)
   ./web.py --radio kraken --array circle --size 0.1    its five antennas in a 10 cm circle, for DF
 """
 import argparse
@@ -30,7 +30,7 @@ from scipy.fft import fft
 from df import MAX_KHZ
 from dfsession import DemoWorld, DfSession
 from gps import Gps
-from monitor import BANDS, DATA, LOW, RADIOS, STEP, Store, limits
+from monitor import BANDS, DATA, LOW, RADIO_HELP, RADIO_NAMES, RADIOS, STEP, Store, limits
 from doa import ambiguous
 from survey import RANGES, parse_range
 
@@ -58,7 +58,7 @@ class Collector:
         return self.proc is not None and self.proc.poll() is None
 
     def start(self, req):
-        gain = number({"gain": 50, **req}, "gain", 0, 76)
+        gain = gain_from(req, self.radio)
         (low, high), _, _ = limits(self.radio)
         target = None
         if req.get("mode") == "monitor":
@@ -138,6 +138,12 @@ class Collector:
             self.proc.stdin.close()
 
 
+def gain_from(req, radio):
+    """The gain asked for, in dB; 50 (or the radio's highest, if lower) when none is."""
+    top = limits(radio)[2]
+    return number({"gain": min(50, top), **req}, "gain", 0, top)
+
+
 def df_target(req, radio="b205", array=None):
     sf = int(req["sf"]) if req.get("sf") else None
     if sf is not None and not 5 <= sf <= 12:
@@ -152,9 +158,10 @@ def df_target(req, radio="b205", array=None):
     return freq, number(req, "bw", 5, MAX_KHZ), sf
 
 
-RADIO_NAMES = {"b205": "B205mini", "kraken": "KrakenSDR"}
 VENDORS = {"b205": ("2500", "3923"),        # Ettus Research, National Instruments
-           "kraken": ("0bda",)}             # Realtek, maker of the RTL2832 in each channel
+           "kraken": ("0bda",),             # Realtek, maker of the RTL2832 in each channel
+           "rtlsdr": ("0bda",),
+           "hackrf": ("1d50",)}             # OpenMoko, whose vendor ID Great Scott Gadgets uses
 
 
 def radio_present(radio="b205"):
@@ -364,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("expected an object")
             if self.path == "/api/start":
                 if app.world and req.get("mode") == "df":
-                    gain = number({"gain": 50, **req}, "gain", 0, 76)
+                    gain = gain_from(req, app.collector.radio)
                     app.session.begin(*df_target(req, app.collector.radio, app.collector.array), gain)
                     app.world.start(gain)
                 elif app.demo:
@@ -374,7 +381,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/stop":
                 app.world.stop() if app.world else app.collector.stop()
             elif self.path == "/api/df/gain":
-                gain = number(req, "gain", 0, 76)
+                gain = number(req, "gain", 0, limits(app.collector.radio)[2])
                 if app.world:
                     app.world.gain = gain
                 else:
@@ -444,7 +451,7 @@ def main():
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--gps", metavar="DEVICE", help="serial port of the GPS")
-    ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
+    ap.add_argument("--radio", choices=RADIOS, default="b205", help=RADIO_HELP)
     ap.add_argument("--array", choices=("circle", "line", "none"), default="circle",
                     help="KrakenSDR antennas for direction finding: circle (default), line, or none")
     ap.add_argument("--size", type=float, default=0.1, help="circle radius or line spacing, metres (default 0.1)")
