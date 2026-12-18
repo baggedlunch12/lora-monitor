@@ -166,6 +166,16 @@ def radio_present(radio="b205"):
     return False
 
 
+def lan_address():
+    """This computer's address on the local network; .local names do not work on every phone."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("10.255.255.255", 1))           # picks the route; sends nothing
+            return s.getsockname()[0]
+        except OSError:
+            return socket.gethostname() + ".local"
+
+
 def temperature():
     try:
         return int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
@@ -421,7 +431,7 @@ def main():
             demo(data)
     server = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), data, a.demo, a.gps, a.radio, array)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())
-    print(f"http://{socket.gethostname() + '.local' if a.lan else 'localhost'}:{a.port}  (Ctrl+C to stop)",
+    print(f"http://{lan_address() if a.lan else 'localhost'}:{a.port}  (Ctrl+C to stop)",
           flush=True)
     try:
         server.serve_forever()

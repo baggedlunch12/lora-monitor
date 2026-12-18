@@ -12,28 +12,30 @@
   --s1: #338ced; --s2: #e76624; --weak: #0f4a96; --strong: #cce3fd; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 1080px; margin: 0 auto; padding: 14px 12px 40px; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); align-items: start; }
+main { max-width: 1500px; margin: 0 auto; padding: 10px 12px 16px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); align-items: start; }
 main > * { min-width: 0; } .wide { grid-column: 1 / -1; }
-h1 { font-size: 19px; margin: 0; } h2 { font-size: 16px; margin: 0 0 10px; }
+h1 { font-size: 18px; margin: 0; } h2 { font-size: 15px; margin: 0 0 6px; }
 a { color: var(--s1); }
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
-.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; } .between { justify-content: space-between; align-items: center; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; } .between { justify-content: space-between; align-items: center; }
 label { display: grid; gap: 4px; font-size: 14px; color: var(--ink2); }
-input, select, button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; padding: 9px 12px; min-height: 46px; }
-input[type=number] { width: 112px; } input[type=range] { width: 100%; padding: 0; accent-color: var(--accent); }
+input, select, button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; padding: 6px 10px; min-height: 40px; }
+input[type=number] { width: 100px; } input[type=range] { width: 100%; padding: 0; accent-color: var(--accent); }
 button { cursor: pointer; } button:disabled { opacity: .45; cursor: default; }
 .primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.big { width: 100%; min-height: 62px; font-size: 19px; }
+.big { width: 100%; min-height: 48px; font-size: 17px; }
 :focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
-.note { color: var(--ink2); font-size: 14px; margin: 8px 0 0; } .note:empty { display: none; }
+.note { color: var(--ink2); font-size: 13px; margin: 6px 0 0; line-height: 1.35; } .note:empty { display: none; }
 .banner { border-left: 4px solid var(--warn); } .alert { color: var(--ink); border-left: 4px solid var(--bad); padding-left: 10px; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--ink2); }
 .dot.good { background: var(--good); } .dot.warn { background: var(--warn); }
-.strength { display: flex; align-items: baseline; gap: 10px; } .strength strong { font-size: 56px; line-height: 1.05; font-weight: 600; } .strength span { color: var(--ink2); }
-.bar { height: 22px; border-radius: 6px; background: var(--grid); overflow: hidden; margin: 8px 0 4px; } .bar i { display: block; height: 100%; width: 0; background: var(--s1); border-radius: 0 4px 4px 0; transition: width .2s; }
-.heading { font-size: 34px; font-weight: 600; text-align: center; margin: 2px 0; }
-.turn { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 8px 0 12px; }
+.strength { display: flex; align-items: baseline; gap: 10px; } .strength strong { font-size: 40px; line-height: 1.05; font-weight: 600; } .strength span { color: var(--ink2); }
+.bar { height: 14px; border-radius: 6px; background: var(--grid); overflow: hidden; margin: 6px 0 2px; } .bar i { display: block; height: 100%; width: 0; background: var(--s1); border-radius: 0 4px 4px 0; transition: width .2s; }
+.heading { font-size: 26px; font-weight: 600; text-align: center; margin: 0; }
+.turn { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 6px 0 8px; }
 svg { display: block; width: 100%; height: auto; } svg text { fill: var(--ink2); font-size: 13px; }
+#polar, #map { max-height: min(340px, 42vh); margin: 0 auto; }
+details.more > summary { cursor: pointer; color: var(--s1); font-size: 13px; margin-top: 6px; }
 table { width: 100%; border-collapse: collapse; font-size: 15px; font-variant-numeric: tabular-nums; } th { text-align: left; color: var(--ink2); font-weight: 500; font-size: 13px; }
 td, th { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); } td:last-child { text-align: right; } td button { min-height: 36px; padding: 4px 10px; }
 .scale { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink2); margin-top: 6px; } .scale i { flex: 0 0 90px; height: 10px; border-radius: 3px; background: linear-gradient(90deg, var(--weak), var(--strong)); }
@@ -72,9 +74,12 @@ td, th { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); } td:last
     <div class="turn"><button data-turn="-45">− 45°</button><button data-turn="-5">− 5°</button><button data-turn="5">+ 5°</button><button data-turn="45">+ 45°</button></div>
     <button class="primary big" id="measure" disabled>Measure this direction</button>
     <p class="note" id="step">Set this to your compass reading, hold the antenna still, then press the button.</p>
-    <p class="note" id="arrayNote" hidden></p>
-    <div class="row" style="margin-top:12px"><label>Compass correction, ° east <input type="number" id="declination" step="0.5" min="-60" max="60" value="0"></label></div>
-    <p class="note">Use your local magnetic declination, with minus for west, or 0 if your compass shows true north.</p>
+    <p class="note" id="calNote" hidden></p>
+    <details class="more"><summary>More</summary>
+      <p class="note" id="arrayNote" hidden></p>
+      <div class="row" style="margin-top:8px"><label>Compass correction, ° east <input type="number" id="declination" step="0.5" min="-60" max="60" value="0"></label></div>
+      <p class="note">Use your local magnetic declination, with minus for west, or 0 if your compass shows true north.</p>
+    </details>
   </section>
 
   <section class="card">
@@ -155,11 +160,14 @@ async function poll() {
   $("dir").setAttribute("aria-label", arr ? "Compass direction the array faces, in degrees" : "Direction the antenna points, in degrees");
   $("measure").hidden = !!arr;
   $("measure").disabled = !fresh; $("measure").textContent = s.armed ? "Waiting… hold still (press to cancel)" : "Measure this direction";
-  $("step").textContent = arr ? (circle ? "Set this to the compass direction from the centre of the circle to ANT0, and keep the array still. Each packet gives a bearing by itself." : "Set this to the compass direction the line of antennas faces, with ANT0 on your left, and keep it still. A line cannot tell front from back: point it roughly towards the signal.")
+  $("step").textContent = arr ? (circle ? "Compass direction from the centre of the circle to ANT0. Keep the array still." : "Compass direction the line faces, ANT0 on your left. Point it roughly at the signal: a line cannot tell front from back.")
     : s.message || (s.armed ? (lora ? "The next packet will be used for this direction." : "Measuring for about 2 seconds.") : "Set this to your compass reading, hold the antenna still, then press the button.");
   const c = s.calibration;
-  $("arrayNote").hidden = !arr;
-  if (arr) $("arrayNote").textContent = `Antennas: ${circle ? `a circle of 5, ${+(arr.size * 100).toFixed(1)} cm radius, ANT1–ANT4 clockwise from ANT0 seen from above` : `a line of 5, ${+(arr.size * 100).toFixed(1)} cm apart`}; all five cables the same length.` + (c && fresh ? ` Calibrated ${Math.max(0, Math.round(s.now - c.calibrated))} s ago; the channels match ${c.alike >= 0.9 ? "well" : "poorly"} (${c.alike}).` : "") + " Turned the array? Clear the bearings.";
+  $("arrayNote").hidden = $("calNote").hidden = !arr;
+  if (arr) {
+    $("arrayNote").textContent = `Antennas: ${circle ? `a circle of 5, ${+(arr.size * 100).toFixed(1)} cm radius, ANT1–ANT4 clockwise from ANT0 seen from above` : `a line of 5, ${+(arr.size * 100).toFixed(1)} cm apart`}; all five cables the same length. Each packet gives a bearing by itself. Turned the array? Clear the bearings.`;
+    $("calNote").textContent = c && fresh ? `Calibrated ${Math.max(0, Math.round(s.now - c.calibrated))} s ago; channels match ${c.alike >= 0.9 ? "well" : "poorly"} (${c.alike}).` : "";
+  }
   $("save").disabled = !("bearing" in s.estimate);
   $("undo").textContent = arr ? "Clear bearings" : "Undo last"; $("undo").disabled = arr ? !s.doa.length : !s.samples.length;
   const e = s.estimate;
