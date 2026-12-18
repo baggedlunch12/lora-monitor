@@ -1,4 +1,4 @@
-package io.github.loramonitor;
+package io.github.silentvane;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
@@ -52,7 +52,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A window onto a lora-monitor receiver (web.py --lan) on the local network.
+ * A window onto a SilentVane receiver (web.py --lan) on the local network.
  *
  * The receiver does the radio work; this shows its pages full screen, keeps the screen on, finds the
  * receiver on the Wi-Fi network, and lends the phone's GPS to the direction-finding page.

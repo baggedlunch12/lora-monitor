@@ -7,11 +7,11 @@ plugins {
 def keystore = System.getenv("ANDROID_KEYSTORE")
 
 android {
-    namespace "io.github.loramonitor"
+    namespace "io.github.silentvane"
     compileSdk 34
 
     defaultConfig {
-        applicationId "io.github.loramonitor"
+        applicationId "io.github.silentvane"
         minSdk 26
         targetSdk 34
         versionCode((project.findProperty("versionCode") ?: "1") as int)

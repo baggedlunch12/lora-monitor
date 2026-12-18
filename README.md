@@ -1,4 +1,4 @@
-# LoRa monitor
+# SilentVane
 
 Detects, decodes, records and locates LoRa transmissions in the US 902–928 MHz band with an
 Ettus USRP B205mini or a KrakenSDR on a Raspberry Pi 4. It only receives.
@@ -94,6 +94,29 @@ Tested in simulation for SF7–12 at 62.5, 125, 250 and 500 kHz; on the air, so 
 250 kHz (Meshtastic LongFast). 41.67 kHz is not supported. One channel is watched at a time
 (a band of 1–2 MHz), not the whole 26 MHz band at once.
 
+## Starting it
+
+Once, to put the `silentvane` command on the path (it runs from any folder):
+
+    sudo ln -sf "$PWD/silentvane" /usr/local/bin/silentvane
+
+Then:
+
+    silentvane start                # detect, collect and decode with the B205mini; prints the address to open
+    silentvane start --kraken       # the same with the KrakenSDR
+    silentvane start --planchette   # Planchette: direction finding with the KrakenSDR array (port 9394)
+    silentvane start --demo         # simulated signals, no radio needed (add --planchette for DF)
+    silentvane status               # what is running, and where to open it
+    silentvane log                  # follow what it prints (--planchette for Planchette's)
+    silentvane restart              # again, with the same options
+    silentvane stop                 # both; --collect or --planchette stops just one
+
+Collecting runs on port 9393 and Planchette on 9394, each in its own process, so with two radios
+(the B205mini collecting, the KrakenSDR finding) both run at once; it refuses to start both on
+the same radio. Other options after `start` go to `web.py` unchanged (`--gps /dev/ttyUSB0`,
+`--size 0.12`, `--port 9400`); `--local` keeps it to this computer only. It runs in the
+background, so the terminal can be closed.
+
 ## Web page
 
     ./web.py --demo   # try it with simulated signals
@@ -108,7 +131,7 @@ the bottom. "Add to Home screen" (or Chrome's "Install") opens it like an app.
 
 ### Android app
 
-Download `lora-monitor.apk` from the [Android app release](https://github.com/baggedlunch12/lora-monitor/releases/tag/android) on the
+Download `silentvane.apk` from the [Android app release](https://github.com/baggedlunch12/silentvane/releases/tag/android) on the
 phone and open it (allow installing from the browser when asked). The app finds the receiver on
 your Wi-Fi network (or you type its address), shows its pages full screen, keeps the screen on,
 and can use the phone's GPS for a direction-finding spot, so the receiver needs no GPS of its own.

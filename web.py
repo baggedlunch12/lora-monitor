@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Web page for the LoRa monitor: start and stop it, browse signals, label recordings.
+"""Web page for SilentVane: start and stop it, browse signals, label recordings.
 
   ./web.py            this computer only, http://localhost:9393
   ./web.py --lan      also from other devices on your network (there is no password)
@@ -275,7 +275,7 @@ STATIC = {"/manifest.webmanifest": "application/manifest+json", "/icon-192.png":
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "lora-monitor"
+    server_version = "silentvane"
 
     def log_message(self, *args):
         pass

@@ -77,7 +77,7 @@ class Web(unittest.TestCase):
         store.db.close()
 
     def test_empty(self):
-        self.assertIn(b"LoRa monitor", self.call("/")[1])
+        self.assertIn(b"SilentVane", self.call("/")[1])
         self.assertFalse(self.call("/api/status")[1]["running"])
         self.assertEqual(self.call("/api/data?hours=24")[1]["lora"], [])
         self.assertEqual(self.call("/api/spectrogram?kind=lora&id=1")[0], 404)

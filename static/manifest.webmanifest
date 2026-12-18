@@ -1,6 +1,6 @@
 {
-  "name": "LoRa monitor",
-  "short_name": "LoRa",
+  "name": "SilentVane",
+  "short_name": "SilentVane",
   "description": "Detect, decode and locate LoRa signals",
   "start_url": "/",
   "scope": "/",

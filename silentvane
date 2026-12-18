@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# silentvane: start, stop and check SilentVane from any folder.
+#
+#   silentvane start                  detect, collect and decode (B205mini)
+#   silentvane start --kraken         the same with the KrakenSDR
+#   silentvane start --planchette     Planchette, direction finding (KrakenSDR array)
+#   silentvane start --demo           simulated signals, no radio needed (add --planchette for DF)
+#   silentvane status                 what is running, and where to open it
+#   silentvane stop                   stop both; --planchette or --collect stops just one
+#   silentvane restart [--planchette] again, with the options it was last started with
+#   silentvane log [--planchette]     follow what it prints
+#
+# Collecting and Planchette run apart, on ports 9393 and 9394, so with two radios (B205mini
+# collecting, KrakenSDR finding) both can run at once. Other options after "start" go to
+# web.py as they are, for example --gps /dev/ttyUSB0, --size 0.12 or --port 9400; --local
+# keeps it to this computer only.
+set -euo pipefail
+
+HOME_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+DATA="$HOME_DIR/data"
+
+# Each mode: its name, files, port, page and radio.
+mode() {
+    MODE=$1
+    case $MODE in
+        collect)    NAME="SilentVane"; FILE=silentvane; PORT=9393; PAGE=/; RADIO=b205; AGAIN="silentvane restart" ;;
+        planchette) NAME="Planchette"; FILE=planchette; PORT=9394; PAGE=/df; RADIO=kraken; AGAIN="silentvane restart --planchette" ;;
+    esac
+    PID="$DATA/$FILE.pid" LOG="$DATA/$FILE.log" SAVED="$DATA/$FILE.args"
+}
+
+running() { [[ -f $PID ]] && kill -0 "$(cat "$PID")" 2>/dev/null; }
+
+ours() {        # processes this command started, in either mode
+    local f
+    for f in "$DATA/silentvane.pid" "$DATA/planchette.pid"; do [[ -f $f ]] && cat "$f"; done
+    return 0
+}
+
+others() {      # copies of web.py not started by this command
+    pgrep -f "python[0-9.]* (\./)?web\.py" | grep -vxF -f <(ours; echo none) || true
+}
+
+address() {     # the address web.py printed when it started, and the page of this mode
+    local a
+    a=$(grep -m1 -oE "https?://[^ ]+" "$LOG" 2>/dev/null) || a="http://localhost:$PORT"
+    echo "${a%/}$PAGE"
+}
+
+radio_of() {    # the radio a mode was last started with
+    local saved="$DATA/$1.args" radio=$2 prev=
+    [[ -f $saved ]] || { echo "$radio"; return; }
+    while read -r w; do
+        case $w in
+            --kraken) radio=kraken ;; --b205) radio=b205 ;; --demo) radio=demo ;;
+        esac
+        [[ $prev == --radio ]] && radio=$w
+        prev=$w
+    done < "$saved"
+    echo "$radio"
+}
+
+start() {
+    if (($# == 0)) && [[ $restarting && -f $SAVED ]]; then
+        mapfile -t saved < "$SAVED"
+        set -- "${saved[@]}"
+    fi
+    local given=("$@") args=() lan=--lan radio=$RADIO
+    while (($#)); do
+        case $1 in
+            --kraken) radio=kraken ;;
+            --b205) radio=b205 ;;
+            --radio) radio=$2; shift ;;
+            --radio=*) radio=${1#*=} ;;
+            --local) lan= ;;
+            --port) PORT=$2; args+=(--port "$2"); shift ;;
+            --port=*) PORT=${1#*=}; args+=("$1") ;;
+            --demo) args+=(--demo); radio=demo ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    [[ $radio == demo ]] || args+=(--radio "$radio")
+    if running; then
+        echo "$NAME is already running (process $(cat "$PID")): $(address)"
+        echo "Use '$AGAIN' to start it again with new options."
+        return 0
+    fi
+    # The other mode may hold the same radio.
+    local other=planchette default=kraken who=Planchette flag=--planchette
+    [[ $MODE == planchette ]] && other=silentvane default=b205 who="SilentVane collecting" flag=--collect
+    if [[ $radio != demo && -f $DATA/$other.pid ]] && kill -0 "$(cat "$DATA/$other.pid")" 2>/dev/null \
+        && [[ $(radio_of $other $default) == "$radio" ]]; then
+        echo "The $radio is already in use by $who."
+        echo "Stop it first ('silentvane stop $flag'), or use the other radio."
+        return 1
+    fi
+    if curl -fs -o /dev/null "http://localhost:$PORT/api/status"; then
+        echo "Something else is already using port $PORT: a web.py started some other way?"
+        [[ -z $(others) ]] || echo "web.py processes running: $(others | tr '\n' ' ')"
+        echo "Stop it first, or start on another port with --port."
+        return 1
+    fi
+    mkdir -p "$DATA"
+    printf '%s\n' "${given[@]}" > "$SAVED"
+    cd "$HOME_DIR"
+    nohup python3 ./web.py $lan "${args[@]}" > "$LOG" 2>&1 &
+    echo $! > "$PID"
+    for _ in $(seq 30); do      # wait up to 15 s for it to answer
+        if curl -fs -o /dev/null "http://localhost:$PORT/api/status"; then
+            echo "$NAME is running (process $(cat "$PID")). Open $(address)"
+            return 0
+        fi
+        if ! running; then
+            echo "$NAME stopped while starting. The end of its log:"
+            tail -n 15 "$LOG"
+            rm -f "$PID"
+            return 1
+        fi
+        sleep 0.5
+    done
+    echo "$NAME started (process $(cat "$PID")) but has not answered yet. See 'silentvane log'."
+}
+
+stop() {
+    if ! running; then
+        rm -f "$PID"
+        echo "$NAME is not running."
+        return 0
+    fi
+    local p; p=$(cat "$PID")
+    kill "$p"
+    for _ in $(seq 20); do kill -0 "$p" 2>/dev/null || break; sleep 0.5; done
+    kill -0 "$p" 2>/dev/null && kill -9 "$p"
+    rm -f "$PID"
+    echo "$NAME stopped."
+}
+
+status() {
+    if running; then
+        echo "$NAME is running (process $(cat "$PID")): $(address)"
+    else
+        echo "$NAME is not running."
+    fi
+}
+
+# Which mode: --planchette (or --df) for direction finding, --collect for collecting.
+command=${1:-help}; (($#)) && shift
+which=; rest=()
+for a in "$@"; do
+    case $a in
+        --planchette|--df) which=planchette ;;
+        --collect) which=collect ;;
+        *) rest+=("$a") ;;
+    esac
+done
+set -- "${rest[@]+"${rest[@]}"}"
+restarting=
+
+case $command in
+    start) mode "${which:-collect}"; start "$@" ;;
+    restart) mode "${which:-collect}"; restarting=1; stop; start "$@" ;;
+    log) mode "${which:-collect}"; exec tail -n 50 -f "$LOG" ;;
+    stop|status)
+        for m in ${which:-collect planchette}; do mode "$m"; $command; done
+        if [[ $command == status && -n $(others) ]]; then
+            echo "A web.py started some other way is running (process $(others | tr '\n' ' '))."
+        fi ;;
+    *) sed -n '2,16s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" ;;
+esac

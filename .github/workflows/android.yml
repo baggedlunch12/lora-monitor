@@ -45,14 +45,14 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           gradle -p android assembleRelease -PversionCode=${{ github.run_number }} --no-daemon
-          cp android/app/build/outputs/apk/release/app-release.apk lora-monitor.apk
-          ls -l lora-monitor.apk
+          cp android/app/build/outputs/apk/release/app-release.apk silentvane.apk
+          ls -l silentvane.apk
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete android --cleanup-tag --yes || true
-          gh release create android lora-monitor.apk --target "$GITHUB_SHA" --latest=false \
+          gh release create android silentvane.apk --target "$GITHUB_SHA" --latest=false \
             --title "Android app (build ${{ github.run_number }})" \
-            --notes "The LoRa monitor app for Android 8 or later: it shows a receiver's pages (web.py --lan) and lends the phone's GPS to direction finding. Built from ${GITHUB_SHA::7}. To install, open this page on the phone, download lora-monitor.apk, and allow installing from your browser when asked."
+            --notes "The SilentVane app for Android 8 or later: it shows a receiver's pages (web.py --lan) and lends the phone's GPS to direction finding. Built from ${GITHUB_SHA::7}. To install, open this page on the phone, download silentvane.apk, and allow installing from your browser when asked."
