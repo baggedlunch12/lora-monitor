@@ -317,11 +317,11 @@ $("manual").onsubmit = e => { e.preventDefault(); const v = $("latlon").value.sp
 
 async function channels() {
   if (document.activeElement === $("pick")) return;   // don't rebuild the list while it is being used
-  let d; try { d = await api("/api/data?hours=168"); } catch { return; }
-  const seen = new Map();
-  for (const p of d.lora) { const bw = +(p.bw / 1e3).toPrecision(4), f = (Math.round(p.freq_hz / 5e3) * .005).toFixed(3), k = `${f}/${bw}/${p.sf}`; seen.set(k, { n: (seen.get(k)?.n || 0) + 1, t: `${f} MHz, SF${p.sf}, ${p.network}` }); }
   const was = $("pick").value;
-  $("pick").replaceChildren(new Option(seen.size ? "Choose…" : "Nothing heard yet", ""), ...[...seen].sort((a, b) => b[1].n - a[1].n).slice(0, 30).map(([k, v]) => new Option(`${v.t} (${v.n})`, k)));
+  let items, first;
+  try { items = (await api("/api/df/heard")).heard; first = items.length ? "Choose…" : "Nothing heard yet"; }
+  catch (e) { items = []; first = "Couldn't load the list: " + e.message; }
+  $("pick").replaceChildren(new Option(first, ""), ...items.map(h => new Option(h.label, `${h.freq}/${h.bw}/${h.sf}`)));
   $("pick").value = was;
   if ($("pick").value !== was) $("pick").value = "";
 }

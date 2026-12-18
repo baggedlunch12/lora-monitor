@@ -229,6 +229,20 @@ class Data:
             "labels": self.query("SELECT label, count(*) n FROM bursts WHERE label IS NOT NULL "
                                  "AND clip IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")}
 
+    def heard(self, hours=168):
+        """LoRa channels heard lately, busiest first, for Planchette's list: MHz, kHz, SF, label."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        seen = {}
+        for r in self.query("SELECT freq_hz, bw, sf, network FROM detections WHERE time >= ? "
+                            "AND freq_hz IS NOT NULL AND bw IS NOT NULL AND sf IS NOT NULL", (since,)):
+            mhz, khz = round(r["freq_hz"] / 5e3) * 0.005, float(f"{r['bw'] / 1e3:.4g}")
+            key = (f"{mhz:.3f}", f"{khz:g}", int(r["sf"]))
+            n, _ = seen.get(key, (0, None))
+            seen[key] = (n + 1, r["network"] or "LoRa")
+        top = sorted(seen.items(), key=lambda kv: -kv[1][0])[:30]
+        return [{"freq": f, "bw": b, "sf": sf, "label": f"{f} MHz, SF{sf}, {net} ({n})"}
+                for (f, b, sf), (n, net) in top]
+
     @staticmethod
     def readable(row):
         """A packet row with its decoded contents as a line of text, and the few fields pages show."""
@@ -353,6 +367,8 @@ class Handler(BaseHTTPRequestHandler):
                 c, after = app.collector, int(q.get("after", 0))
                 return self.reply({"since": c.since, "sweep": bool(c.mode and c.mode.startswith("sweeping")),
                                    "low": LOW, "step": STEP, "spectra": [s for s in c.spectra if s["n"] > after]})
+            if url.path == "/api/df/heard":
+                return self.reply({"heard": app.data.heard() if app.data.path.exists() else []})
             if url.path == "/api/data":
                 return self.reply(app.data.overview(float(q.get("hours", 24))))
             if url.path == "/api/spectrogram" and q.get("kind") in ("lora", "burst"):
