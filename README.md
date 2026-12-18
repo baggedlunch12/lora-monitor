@@ -160,6 +160,13 @@ and can use the phone's GPS for a direction-finding spot, so the receiver needs 
 The radio stays on the Pi or Gateworks board: Android cannot drive a KrakenSDR or a B205mini.
 GitHub builds the APK (`.github/workflows/android.yml`) whenever `android/` changes.
 
+To update it, uninstall the old app, then install the new APK. Each build is signed with a
+throwaway key, so Android will not install one over another; uninstalling loses nothing but the
+receiver's address, which the app finds again. To update in place instead, give the workflow a
+fixed key as two repository secrets, `ANDROID_KEYSTORE_BASE64` (a PKCS12 keystore, base64, key
+alias `lora-monitor`) and `ANDROID_KEYSTORE_PASSWORD`; keep a backup of that keystore, since
+every later build must be signed with it.
+
 Start and stop the monitor, browse signals, view recordings as spectrograms, and label the ones
 that are not LoRa. With `--lan`, anyone on your network can do all of that: there is no password,
 so never forward the port to the internet.
