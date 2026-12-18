@@ -2,9 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2370cd">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">
 <title>Find a signal</title>
-<link rel="icon" href="data:,">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
 <style>
 :root { color-scheme: light dark; --page: #f9f9f9; --surface: #fff; --ink: #191919; --ink2: #666; --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.1);
   --s1: #257de0; --s2: #f47230; --good: #0aac23; --warn: #fbb315; --bad: #dc3c3d; --accent: #2370cd; --weak: #9dc8f7; --strong: #0e3d7e; }
@@ -40,6 +43,16 @@ table { width: 100%; border-collapse: collapse; font-size: 15px; font-variant-nu
 td, th { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); } td:last-child { text-align: right; } td button { min-height: 36px; padding: 4px 10px; }
 .scale { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink2); margin-top: 6px; } .scale i { flex: 0 0 90px; height: 10px; border-radius: 3px; background: linear-gradient(90deg, var(--weak), var(--strong)); }
 [hidden] { display: none !important; }
+.badge { font-size: 12px; border: 1px solid var(--axis); border-radius: 999px; padding: 0 8px; color: var(--ink2); white-space: nowrap; }
+.good-text { color: var(--good); } .warn-text { color: var(--warn); } .bad-text { color: var(--bad); }
+#nodesHere td:last-child { text-align: right; } #heardList { margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }
+#heardList li { padding: 4px 0; border-bottom: 1px solid var(--grid); overflow-wrap: anywhere; } #heardList li span { color: var(--ink2); font-size: 13px; }
+@media (max-width: 720px) {
+  main { padding: 8px 8px calc(16px + env(safe-area-inset-bottom)); }
+  input, select, button { min-height: 44px; } .turn button { min-height: 48px; }
+  #target label { flex: 1 1 120px; } #target input, #target select { width: 100%; } #go { flex: 1 1 100%; min-height: 48px; }
+  #pick { max-width: none !important; }
+}
 </style>
 </head>
 <body>
@@ -90,6 +103,15 @@ td, th { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); } td:last
     <p class="note" id="position"></p>
     <details style="margin-top:8px"><summary class="note" style="display:list-item;margin:0">Type in a position</summary>
       <form class="row" id="manual" style="margin-top:8px"><label>Latitude, longitude <input id="latlon" placeholder="40.12345, -75.12345" inputmode="text"></label><button>Use for this spot</button></form></details>
+    <button id="phoneGps" style="margin-top:8px" hidden>Use this phone's GPS for this spot</button>
+  </section>
+
+  <section class="card" id="nodesCard" hidden>
+    <h2>Who is transmitting</h2>
+    <p class="note" style="margin:0 0 8px">Each decoded packet names the node that sent the copy heard: a repeated packet points at the repeater, not the original sender. A node that reports its GPS position checks the array: its bearing should match the one worked out from the two positions.</p>
+    <label>Take bearings from <select id="only"><option value="">every node</option></select></label>
+    <table id="nodesHere" style="margin-top:8px"></table>
+    <ul id="heardList"></ul>
   </section>
 
   <section class="card">
@@ -107,7 +129,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const svg = (tag, attrs, text) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
 const rad = d => d * Math.PI / 180, wrap = d => ((d % 360) + 360) % 360;
 const point = d => ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(wrap(d) / 45) % 8];
-let state = null, lastPacket = 0, audio = null, low = -110, high = -60;
+let state = null, lastPacket = 0, audio = null, low = -110, high = -60, wanted = new URLSearchParams(location.search).get("node");
 
 async function api(path, body) {
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
@@ -176,7 +198,37 @@ async function poll() {
   const g = s.gps, pos = s.position;
   $("position").replaceChildren(el("i", { className: "dot " + (pos ? "good" : "warn") }), pos ? `${pos[0].toFixed(5)}, ${pos[1].toFixed(5)}${s.manual ? " (typed in)" : g && g.satellites ? `, ${g.satellites} satellites` : ""}` : `${g ? g.status[0].toUpperCase() + g.status.slice(1) : "No GPS"}. Bearings without a position can't go on the map.`,
     ...(g && g.clock_off_s ? [el("br"), `The Pi's clock is off by about ${Math.abs(g.clock_off_s)} s.`] : []));
-  polar();
+  polar(); here();
+}
+
+// Who transmitted what was heard, and the array check against nodes that say where they are.
+function here() {
+  const s = state, list = s.nodes || [], heard = s.decoded || [];
+  $("nodesCard").hidden = !list.length && !heard.length && !s.only;
+  const compass = b => b == null ? "–" : `${Math.round(wrap(b - declination()))}°`;
+  const opts = [["", "every node"], ...list.map(n => [n.node, n.name ? `${n.name} (${n.node})` : n.node])];
+  if (s.only && !opts.some(o => o[0] === s.only)) opts.push([s.only, s.only]);
+  if (document.activeElement !== $("only")) { $("only").replaceChildren(...opts.map(([v, t]) => new Option(t, v))); $("only").value = s.only || ""; }
+  const rows = list.map(n => {
+    const err = n.error, cls = err == null ? "" : Math.abs(err) <= 10 ? "good-text" : Math.abs(err) <= 25 ? "warn-text" : "bad-text";
+    return el("tr", {}, el("td", {}, n.name || n.node, n.name ? el("br") : "", n.name ? el("span", { className: "note" }, n.node) : ""),
+      el("td", {}, String(n.bearings)), el("td", {}, compass(n.measured)),
+      el("td", {}, n.expected == null ? "–" : `${compass(n.expected)}, ${n.distance_m < 2000 ? n.distance_m + " m" : (n.distance_m / 1000).toFixed(1) + " km"}`),
+      el("td", { className: cls }, err == null ? "–" : `${err > 0 ? "+" : ""}${err}°`));
+  });
+  $("nodesHere").replaceChildren(...(rows.length ? [el("tr", {}, ...["Node", "Bearings", "Measured", "From its GPS", "Off by"].map(h => el("th", {}, h))), ...rows] : []));
+  $("heardList").replaceChildren(...[...heard].reverse().slice(0, 6).map(d => el("li", {}, `${(list.find(n => n.node === d.sender) || {}).name || d.sender || "?"}: ${d.summary || d.kind}`, " ", el("span", {}, `${Math.max(0, Math.round(s.now - d.t))} s ago${d.heard && d.heard !== d.sender ? `, via ${d.heard}` : ""}`))));
+}
+$("only").onchange = act("/api/df/only", () => ({ node: $("only").value || null }));
+// In the Android app, the phone's own GPS can place this spot.
+if (window.LoraApp && LoraApp.position) {
+  $("phoneGps").hidden = false;
+  $("phoneGps").onclick = () => {
+    let p; try { p = JSON.parse(LoraApp.position()); } catch { p = null; }
+    if (!p || p.lat == null) return fail("The phone has no GPS fix yet. Check location is on, and try again outdoors.");
+    if (state.samples.length && !confirm("This starts a new spot and clears the directions measured here. Continue?")) return;
+    act("/api/df/spot", { position: [p.lat, p.lon] }, map)();
+  };
 }
 
 function polar() {
@@ -232,7 +284,11 @@ $("target").onsubmit = async e => {
   e.preventDefault(); fail(); $("go").disabled = true;
   try {
     if (state.running) await api("/api/stop", {});
-    else { lastPacket = 0; low = -110; high = -60; await api("/api/start", { mode: "df", freq: $("freq").value, bw: $("bw").value, sf: $("sf").value, gain: state.target ? (state.live ? state.live.gain : state.target.gain) : 50 }); }
+    else {
+      lastPacket = 0; low = -110; high = -60;
+      await api("/api/start", { mode: "df", freq: $("freq").value, bw: $("bw").value, sf: $("sf").value, gain: state.target ? (state.live ? state.live.gain : state.target.gain) : 50 });
+      if (wanted) { await api("/api/df/only", { node: wanted }); wanted = null; }    // from a node's Find link
+    }
   } catch (err) { fail(err.message); }
   $("go").disabled = false; poll(); map();
 };

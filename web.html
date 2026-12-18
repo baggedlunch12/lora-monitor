@@ -2,9 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2370cd">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">
 <title>LoRa monitor</title>
-<link rel="icon" href="data:,">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
 <style>
 :root {
   color-scheme: light dark;
@@ -64,17 +67,59 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .spec canvas { width: 100%; height: 280px; border: 1px solid var(--grid); image-rendering: pixelated; }
 .spec .y { display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
 .spec .x { grid-column: 2; display: flex; justify-content: space-between; }
+nav.tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+nav.tabs a { color: var(--ink2); text-decoration: none; padding: 8px 14px; border-radius: 8px; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+nav.tabs a[aria-current=page] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--border); font-weight: 600; }
+nav.tabs a .count { font-size: 12px; color: var(--ink2); font-weight: 400; }
+nav.tabs svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+[data-tab][hidden] { display: none !important; }
+.feed { display: grid; gap: 8px; }
+.msg { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; padding: 10px 0; border-bottom: 1px solid var(--grid); align-items: baseline; }
+.msg .who { font-weight: 600; } .msg .when { color: var(--ink2); font-size: 13px; white-space: nowrap; }
+.msg .what { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.msg .meta { grid-column: 1 / -1; color: var(--ink2); font-size: 13px; }
+.badge { font-size: 12px; border: 1px solid var(--axis); border-radius: 999px; padding: 0 8px; color: var(--ink2); white-space: nowrap; }
+.badge.ok { border-color: var(--good); color: var(--good); }
+td.wide { white-space: normal; min-width: 220px; max-width: 420px; overflow-wrap: anywhere; }
+a.link { color: var(--s1); }
+@media (max-width: 720px) {
+  body { font-size: 16px; padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+  main { padding: 12px 10px 24px; gap: 12px; }
+  .card { padding: 12px; }
+  h1 { font-size: 18px; } h1 a { display: none; }
+  select, input, button { min-height: 44px; }
+  label.f, #controls label.f { flex: 1 1 140px; } #controls select { width: 100%; }
+  #go { flex: 1 1 100%; }
+  .tiles { grid-template-columns: repeat(2, 1fr); gap: 8px; } .tile strong { font-size: 22px; }
+  #plot svg { height: 240px; } #live svg { height: 170px; } #fall { height: 180px; }
+  .scroll { max-height: none; }
+  nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--surface); border-top: 1px solid var(--border);
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); flex-wrap: nowrap; justify-content: space-around; }
+  nav.tabs a { flex: 1; flex-direction: column; gap: 2px; padding: 6px 2px; font-size: 11px; text-align: center; border-radius: 8px; }
+  nav.tabs a[aria-current=page] { box-shadow: none; background: var(--page); color: var(--accent); }
+  nav.tabs a .count { display: none; }
+  nav.tabs svg { width: 22px; height: 22px; }
+  .status { font-size: 13px; gap: 2px 12px; }
+}
 </style>
 </head>
 <body>
 <main>
   <header class="row">
-    <h1>LoRa monitor <a href="/df" style="font-size:14px;font-weight:400;margin-left:10px;color:var(--s1)">Find a signal</a></h1>
+    <h1>LoRa monitor</h1>
     <div class="status" id="status" role="status"></div>
   </header>
+  <nav class="tabs" id="tabs" aria-label="Sections">
+    <a href="#overview" data-go="overview"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Overview</a>
+    <a href="#messages" data-go="messages"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/></svg>Messages <span class="count" id="nMessages"></span></a>
+    <a href="#nodes" data-go="nodes"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M11 7.5 6 15.5M13 7.5l5 8M7.5 18h9"/></svg>Nodes <span class="count" id="nNodes"></span></a>
+    <a href="#packets" data-go="packets"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Packets</a>
+    <a href="#other" data-go="other"><svg viewBox="0 0 24 24"><path d="M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/></svg>Other</a>
+    <a href="/df"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m12 12 4-6M12 3v2M12 19v2M3 12h2M19 12h2"/></svg>Find</a>
+  </nav>
   <div class="card banner" id="demo" hidden>These are simulated signals, not real ones. Run <code>./web.py</code> without <code>--demo</code> to use the radio.</div>
 
-  <section class="card" aria-label="Controls">
+  <section class="card" aria-label="Controls" data-tab="overview">
     <form class="row" id="controls">
       <label class="f">What to do
         <select id="mode"><option value="survey">Sweep a range</option><option value="monitor">Listen to one band nonstop</option></select></label>
@@ -89,7 +134,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     <details style="margin-top:12px"><summary>Activity log</summary><pre id="log">Nothing yet.</pre></details>
   </section>
 
-  <section class="card" id="liveCard">
+  <section class="card" id="liveCard" data-tab="overview">
     <h2>Live spectrum <span class="note" id="liveNote" style="font-weight:400;margin-left:8px"></span></h2>
     <div id="liveBox" hidden>
       <div class="legend"><span><i class="dot" style="background:var(--s1)"></i>Average</span><span><i class="dot" style="background:var(--s0)"></i>Peak</span><span id="liveAt"></span></div>
@@ -98,32 +143,39 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     </div>
   </section>
 
-  <div class="row" aria-label="Filters">
+  <div class="row" aria-label="Filters" data-tab="overview packets other">
     <label class="f">Time <select id="hours"><option value="1">Last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="0">Everything</option></select></label>
     <label class="f">Frequencies <select id="group"></select></label>
     <label class="f">Network <select id="network"></select></label>
   </div>
 
-  <section class="tiles" id="tiles"></section>
+  <section class="tiles" id="tiles" data-tab="overview"></section>
 
-  <section class="card">
+  <section class="card" data-tab="overview">
     <h2>Signals by time and frequency</h2>
     <div class="legend" id="legend"></div>
     <div id="plot"><div id="tip" hidden></div></div>
   </section>
 
-  <section class="card">
+  <section class="card" data-tab="messages">
+    <h2>Messages</h2>
+    <p class="note" style="margin:0 0 6px">Decoded packets with something to read: text, positions, names, telemetry. <span class="badge ok">verified</span> means a key or signature proved it; channels with a known key are read, direct messages and other people's private channels are not. <span id="contentsOff"></span></p>
+    <label class="c"><input type="checkbox" id="routine"> Also show routine packets (telemetry, routing, acks)</label>
+    <div class="feed" id="feed"></div>
+  </section>
+
+  <section class="card" data-tab="nodes">
+    <h2>Nodes heard</h2>
+    <p class="note" style="margin:0 0 10px">From every decoded packet. “Direct” counts packets heard straight from the node: a repeated packet has the strength, and the direction, of the node that repeated it. Find starts direction finding on the node's channel and follows only its packets.</p>
+    <div class="scroll"><table id="nodes"></table></div>
+  </section>
+
+  <section class="card" data-tab="packets">
     <h2>LoRa packets</h2>
     <div class="scroll"><table id="lora"></table></div>
   </section>
 
-  <section class="card" id="nodesCard" hidden>
-    <h2>Meshtastic nodes heard</h2>
-    <p class="note" style="margin:0 0 10px">Read from each packet's unencrypted header; messages are not read. Strength counts only packets straight from the node: a repeated packet has the strength of the node that repeated it.</p>
-    <div class="scroll"><table id="nodes"></table></div>
-  </section>
-
-  <section class="card">
+  <section class="card" data-tab="other">
     <h2>Other signals</h2>
     <p class="note" style="margin:0 0 10px">Open a recording, then say what it is. Your labels will train the signal classifier. <span id="labelled"></span></p>
     <div class="scroll"><table id="bursts"></table></div>
@@ -151,8 +203,22 @@ const mhz = hz => (hz / 1e6).toFixed(3), khz = hz => +(hz / 1e3).toPrecision(4);
 const clock = t => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const node = n => n == null ? null : n === 0xFFFFFFFF ? "everyone" : "!" + n.toString(16).padStart(8, "0");
 const path = p => p.hops == null ? null : p.hops === 0 ? "direct" : `${p.hops}${p.relay ? `, via …${p.relay.toString(16).padStart(2, "0")}` : ""}`;
+const hopsOf = p => p.hops == null ? null : p.hops === 0 ? "direct" : `${p.hops}${p.heard && p.heard !== p.node ? `, heard from ${p.heard.replace(/^relay /, "")}` : ""}`;
+const nameOf = id => { const n = nodeList.find(n => n.node === id); return n && (n.name || n.short_name); };
+const who = id => id == null ? null : nameOf(id) ? `${nameOf(id)} (${id})` : id;
+const mapLink = pos => el("a", { className: "link", href: `https://www.openstreetmap.org/?mlat=${pos.lat}&mlon=${pos.lon}#map=15/${pos.lat}/${pos.lon}`, target: "_blank", rel: "noopener" }, `${pos.lat.toFixed(5)}, ${pos.lon.toFixed(5)}`);
+const READ = ["text", "position", "node info", "advert", "channel message", "waypoint", "map report", "traceroute", "neighbour info", "direct message"];
 const ago = t => { const s = Math.max(0, (Date.now() - new Date(t)) / 1000); return s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
-let status = null, data = null, shown = null, groupChosen = false;
+let status = null, data = null, shown = null, groupChosen = false, nodeList = [];
+const TABS = ["overview", "messages", "nodes", "packets", "other"];
+function showTab() {
+  const tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+  for (const e of document.querySelectorAll("[data-tab]")) e.hidden = !e.dataset.tab.split(" ").includes(tab);
+  for (const a of document.querySelectorAll("#tabs a[data-go]")) a.toggleAttribute("aria-current", a.dataset.go === tab) || a.removeAttribute("aria-current");
+  for (const a of document.querySelectorAll("#tabs a[data-go]")) if (a.dataset.go === tab) a.setAttribute("aria-current", "page");
+  if (data) render();
+}
+addEventListener("hashchange", showTab);
 
 async function api(path, body) {
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
@@ -179,6 +245,7 @@ async function loadStatus() {
   }
   status = s;
   $("demo").hidden = !s.demo;
+  $("contentsOff").textContent = s.contents === false ? "Reading contents is turned off in data/keys.json: only headers are shown." : "";
   const item = (cls, text) => el("span", {}, el("i", { className: "dot " + cls }), text);
   const hot = s.temp_c >= 80;
   $("status").replaceChildren(
@@ -198,7 +265,7 @@ async function loadStatus() {
 }
 
 async function loadData() {
-  try { data = await api("/api/data?hours=" + $("hours").value); } catch { return; }
+  try { [data, nodeList] = await Promise.all([api("/api/data?hours=" + $("hours").value), api("/api/nodes").then(j => j.nodes)]); } catch { return; }
   render();
 }
 
@@ -213,7 +280,8 @@ function render() {
   const g = $("group").value, net = $("network").value;
   const lora = data.lora.filter(p => (!g || groupOf(p.freq_hz) === g) && (!net || p.network === net));
   const bursts = data.bursts.filter(b => !g || groupOf(b.freq_hz) === g);
-  tiles(lora, bursts, g || net); plot(lora, bursts); tables(lora, bursts);
+  const tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+  tiles(lora, bursts, g || net); if (tab === "overview") plot(lora, bursts); tables(lora, bursts); feed(); nodes();
   const done = data.labels.filter(l => l.label !== "lora");
   $("labelled").textContent = done.length ? "So far: " + done.map(l => `${l.n} ${l.label}`).join(", ") + "." : "";
 }
@@ -284,28 +352,47 @@ function table(id, heads, rows, empty) {
 }
 function tables(lora, bursts) {
   const view = (kind, row) => el("button", { type: "button", onclick: () => open(kind, row) }, "View");
-  table("lora", [["Time"], ["MHz", 1], ["Network"], ["From"], ["Hops"], ["SF", 1], ["kHz", 1], ["SNR, dB", 1], ["Airtime, ms", 1], ["Sync word"], [""]],
+  table("lora", [["Time"], ["MHz", 1], ["Network"], ["From"], ["Contents"], ["Hops"], ["SF", 1], ["kHz", 1], ["SNR, dB", 1], ["Airtime, ms", 1], [""]],
     lora.slice(0, 300).map(p => { const d = el("i", { className: "dot" }); d.style.background = color(p.network);
-      return [clock(p.time), mhz(p.freq_hz), el("span", {}, d, p.network), node(p.sender), path(p), p.sf, khz(p.bw), p.snr_db.toFixed(1), p.airtime_ms == null ? null : Math.round(p.airtime_ms), p.sync == null ? null : "0x" + p.sync.toString(16).toUpperCase().padStart(2, "0"), view("lora", p)]; }),
-    bursts.length ? "No LoRa packets yet. Other signals are in the next table." : "No LoRa packets for these filters yet.");
-  const heard = new Map();
-  for (const p of lora) if (p.sender != null) {                        // newest first
-    const h = heard.get(p.sender) || { last: p.time, packets: new Set(), best: null };
-    h.packets.add(p.packet); if (p.hops === 0) h.best = Math.max(h.best ?? -Infinity, p.snr_db);
-    heard.set(p.sender, h);
-  }
-  $("nodesCard").hidden = !heard.size;
-  table("nodes", [["Node"], ["Packets", 1], ["Best SNR heard directly, dB", 1], ["Last heard"]],
-    [...heard].map(([n, h]) => [node(n), h.packets.size, h.best == null ? "only repeated" : h.best.toFixed(1), clock(h.last)]), "");
+      return [clock(p.time), mhz(p.freq_hz), el("span", {}, d, p.protocol || p.network), who(p.node), el("span", { className: "" }, p.summary || (p.protocol ? "" : "not decoded")), hopsOf(p), p.sf, khz(p.bw), p.snr_db.toFixed(1), p.airtime_ms == null ? null : Math.round(p.airtime_ms), view("lora", p)]; }),
+    bursts.length ? "No LoRa packets yet. Other signals are in the Other tab." : "No LoRa packets for these filters yet.");
+  for (const td of $("lora").querySelectorAll("tbody td:nth-child(5)")) td.className = "wide";
   table("bursts", [["Time"], ["MHz", 1], ["Width, kHz", 1], ["Length, ms", 1], ["SNR, dB", 1], ["Label"], [""]],
     bursts.slice(0, 300).map(b => [clock(b.time), mhz(b.freq_hz), khz(b.bw_hz), b.continuous ? "always on" : b.duration_ms.toFixed(1), b.snr_db.toFixed(1), b.label, b.recorded ? view("burst", b) : "not kept"]),
     "No other signals for these filters yet. Only sweeps record them.");
 }
 
+function feed() {
+  const all = data.lora.filter(p => p.protocol && p.kind && p.kind !== "encrypted"), routine = $("routine").checked;
+  const list = all.filter(p => routine || READ.some(k => p.kind.startsWith(k)));
+  $("nMessages").textContent = list.length ? list.length : "";
+  if ($("feed").contains(document.activeElement)) return;
+  if (!list.length) { $("feed").replaceChildren(el("div", { className: "empty" }, all.length ? "Only routine packets so far. Tick the box above to see them." : "Nothing decoded yet. Messages appear here as packets are heard.")); return; }
+  $("feed").replaceChildren(...list.slice(0, 200).map(p => {
+    const what = p.text != null ? el("span", {}, `“${p.text}”`) : p.position ? el("span", {}, `${p.kind}: `, mapLink(p.position)) : el("span", {}, p.summary || p.kind);
+    return el("div", { className: "msg" },
+      el("span", { className: "who" }, who(p.node) || "unknown sender"),
+      el("span", { className: "meta", style: "grid-column:auto" }, [p.protocol, p.channel, p.to && p.to !== "everyone" ? `to ${who(p.to)}` : null].filter(Boolean).join(" · ")),
+      el("span", { className: "when" }, ago(p.time)),
+      el("div", { className: "what" }, what),
+      el("div", { className: "meta" }, `${hopsOf(p) || ""}${hopsOf(p) ? " · " : ""}${mhz(p.freq_hz)} MHz, SNR ${p.snr_db.toFixed(1)} dB `, el("span", { className: "badge" + (p.tier === "verified" ? " ok" : "") }, p.tier)));
+  }));
+}
+
+function nodes() {
+  $("nNodes").textContent = nodeList.length || "";
+  const find = n => el("a", { className: "link", href: "/df?" + new URLSearchParams({ freq: mhz(n.freq_hz), bw: khz(n.bw), sf: n.sf, node: n.node }) }, "Find");
+  table("nodes", [["Name"], ["ID"], ["Network"], ["Last heard"], ["Packets", 1], ["Direct", 1], ["Best direct SNR, dB", 1], ["Battery", 1], ["Says it is at"], [""]],
+    nodeList.map(n => [n.name ? `${n.name}${n.short_name ? ` (${n.short_name})` : ""}` : null, n.node, n.protocol, ago(n.last), n.packets, n.direct,
+      n.best_snr == null ? null : n.best_snr.toFixed(1), n.battery == null ? null : (n.battery > 100 ? "powered" : n.battery + "%"),
+      n.position ? mapLink(n.position) : null, n.freq_hz && n.sf ? find(n) : null]),
+    "No nodes yet. They appear once their packets are decoded.");
+}
+
 async function open(kind, row) {
   shown = { kind, row };
   $("detailTitle").textContent = kind === "lora" ? `${row.network}, ${mhz(row.freq_hz)} MHz` : `Signal at ${mhz(row.freq_hz)} MHz`;
-  $("detailText").textContent = kind === "lora" ? `${clock(row.time)}. SF${row.sf}, ${khz(row.bw)} kHz, SNR ${row.snr_db.toFixed(1)} dB.${row.sender == null ? "" : ` From ${node(row.sender)} to ${node(row.receiver)}${row.hops == null ? "" : row.hops ? `, repeated ${row.hops} time${row.hops > 1 ? "s" : ""} on the way` : ", received directly"}.`}` : `${clock(row.time)}. ${khz(row.bw_hz)} kHz wide, ${row.continuous ? "always on" : row.duration_ms.toFixed(1) + " ms long"}, SNR ${row.snr_db.toFixed(1)} dB.`;
+  $("detailText").textContent = kind === "lora" ? `${clock(row.time)}. SF${row.sf}, ${khz(row.bw)} kHz, SNR ${row.snr_db.toFixed(1)} dB.${row.node == null ? "" : ` From ${who(row.node)}${row.to ? ` to ${who(row.to)}` : ""}${row.hops == null ? "" : row.hops ? `, repeated ${row.hops} time${row.hops > 1 ? "s" : ""} on the way` : ", received directly"}.`}${row.summary ? ` ${row.summary}.` : ""}` : `${clock(row.time)}. ${khz(row.bw_hz)} kHz wide, ${row.continuous ? "always on" : row.duration_ms.toFixed(1) + " ms long"}, SNR ${row.snr_db.toFixed(1)} dB.`;
   $("labelBox").hidden = kind === "lora"; $("labelBox").style.display = kind === "lora" ? "none" : "";
   $("detailLabel").value = row.label || "";
   $("find").href = "/df?" + new URLSearchParams(kind === "lora" ? { freq: mhz(row.freq_hz), bw: khz(row.bw), sf: row.sf } : { freq: mhz(row.freq_hz), bw: Math.max(5, Math.min(500, khz(row.bw_hz))) });
@@ -441,9 +528,9 @@ $("controls").onsubmit = async e => {
   } catch (err) { $("message").textContent = err.message; }
   $("go").disabled = false; loadStatus();
 };
-$("hours").onchange = loadData; $("network").onchange = render; $("group").onchange = () => { groupChosen = true; render(); };
+$("hours").onchange = loadData; $("network").onchange = render; $("routine").onchange = render; $("group").onchange = () => { groupChosen = true; render(); };
 let w = innerWidth; addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; if (data) render(); drawSpectrum(); } });
-$("mode").onchange(); loadStatus().then(loadSpectrum); loadData();
+showTab(); $("mode").onchange(); loadStatus().then(loadSpectrum); loadData();
 setInterval(() => { if (!document.hidden) loadStatus(); }, 3000);
 setInterval(() => { if (!document.hidden) loadSpectrum(); }, 2000);
 setInterval(() => { if (!document.hidden && !$("detail").open && $("tip").hidden) loadData(); }, 6000);

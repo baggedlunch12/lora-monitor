@@ -211,14 +211,31 @@ class Web(unittest.TestCase):
         world.start = lambda gain: setattr(world, "running", True)
         self.assertEqual(self.call("/api/start", {"mode": "df", "freq": 906.875, "bw": 250, "sf": 11})[0], 200)
         for spot in range(2):
-            time.sleep(0.01)
-            for _ in range(8):
+            time.sleep(0.1)                     # packets are timed from their start, a little before now
+            for _ in range(12):
                 world.step(True)
             s = self.call("/api/df?heading=0")[1]
             self.assertEqual(s["array"], {"shape": "circle", "size": 0.1})
             x, y = world.xy()
             towards = np.degrees(np.arctan2(world.HIDDEN[0] - x, world.HIDDEN[1] - y)) % 360
             self.assertLess(abs((s["estimate"]["bearing"] - towards + 180) % 360 - 180), 5)
+            # Decoded packets name the node heard; one that reports its position checks the array.
+            found = {n["node"]: n for n in s["nodes"]}
+            self.assertEqual(set(found), {"!d3a0b1c2", "!d3a0f00d"})
+            self.assertEqual(found["!d3a0b1c2"]["name"], "Hidden node")
+            self.assertNotIn("expected", found["!d3a0b1c2"])                     # it does not say where it is
+            hill = found["!d3a0f00d"]
+            self.assertLess(abs(hill["error"]), 8)
+            self.assertAlmostEqual(hill["expected"], np.degrees(np.arctan2(-500 - x, 900 - y)) % 360, delta=0.5)
+            self.assertEqual(self.call("/api/df/only", {"node": "!d3a0b1c2"})[0], 200)
+            only = self.call("/api/df?heading=0")[1]
+            self.assertTrue(only["doa"] and all(b["node"] == "!d3a0b1c2" for b in only["doa"]))
+            self.assertEqual(only["estimate"]["left_out"], 0)                     # one transmitter: nothing stray
+            self.assertEqual(self.call("/api/df/only", {"node": 5})[0], 400)
+            self.assertEqual(self.call("/api/df/only", {"node": None})[0], 200)
+            names = {n["node"]: n for n in self.call("/api/nodes")[1]["nodes"]}
+            self.assertEqual(names["!d3a0f00d"]["direct"] >= 1, True)
+            self.assertIn("position", names["!d3a0f00d"])
             turned = self.call("/api/df?heading=90")[1]["estimate"]["bearing"]
             self.assertAlmostEqual((turned - s["estimate"]["bearing"]) % 360, 90, delta=0.01)
             self.assertEqual(self.call("/api/df/save", {})[0], 400)                 # which way it faced is needed

@@ -1,12 +1,12 @@
 # LoRa monitor
 
-Detects, identifies and records LoRa transmissions in the US 902–928 MHz band with an
-Ettus USRP B205mini or a KrakenSDR on a Raspberry Pi 4. It only receives. Messages are not decoded.
+Detects, decodes, records and locates LoRa transmissions in the US 902–928 MHz band with an
+Ettus USRP B205mini or a KrakenSDR on a Raspberry Pi 4. It only receives.
 
-Status: the monitor receives and identifies real Meshtastic packets with a B205mini and with a
-KrakenSDR. LoRaWAN and MeshCore
-have only been tested on simulated packets, and so have GPS and finding a transmitter with a
-directional antenna.
+Status: the monitor receives, decodes and decrypts real Meshtastic packets (default channel) with
+a B205mini and with a KrakenSDR. LoRaWAN and MeshCore have only been tested on simulated packets,
+and so have GPS, finding a transmitter with a directional antenna, and the KrakenSDR's bearings
+against a transmitter in a known direction.
 
     sudo apt install uhd-host python3-uhd python3-numpy python3-scipy gcc make libfftw3-dev
     sudo uhd_images_downloader -t b2xx
@@ -64,17 +64,56 @@ Each packet adds a row to `data/detections.db` (time, frequency, SF, bandwidth, 
 airtime) and a SigMF recording in `data/clips/`; the oldest recordings go once they reach 5 GB
 (`--max-mb`). The network name comes from the sync word, so it is a strong hint, not proof.
 
-For Meshtastic packets, the sender's node number and the number of hops are read from the header, which
-is not encrypted. They are kept only if the packet's checksum is right. The faintest packets are
-logged without them, because finding a packet takes less signal than reading it. Message contents are not read.
+## Decoding
+
+Every packet whose checksum is right is decoded (`protocols.py`); the faintest are logged without,
+because finding a packet takes less signal than reading it.
+
+| Traffic | What is read |
+|---|---|
+| Meshtastic, default channel of any preset (public key) | Everything: text, positions, node names and hardware, battery and telemetry, routes, neighbours |
+| Meshtastic, a channel whose key you add | Everything |
+| Meshtastic direct messages, other private channels | The header only: sender, receiver, hops, the relay heard |
+| MeshCore adverts | Name, role, position; checked by their signature |
+| MeshCore public channel, or one whose key you add | Sender name and text; checked by their MAC |
+| LoRaWAN | Header only: device address, frame count, port; join requests give the device EUI |
+
+Nothing is cracked: it reads what any radio on those channels reads. Results are labelled
+*verified* (a key or signature proves them), *header* (contents encrypted for someone else) or
+*candidate* (the structure fits, nothing proves it).
+
+Add channel keys in `data/keys.json`:
+
+    {"meshtastic": [{"name": "MyChannel", "psk": "base64 key"}],
+     "meshcore": [{"name": "Team", "key": "base64 key"}]}
+
+With `"contents": false` in that file, nothing is decrypted and only headers are kept. Reading
+other people's messages can be restricted by law where you are: that switch is there for when it is.
+
+Tested in simulation for SF7–12 at 62.5, 125, 250 and 500 kHz; on the air, so far only SF11 at
+250 kHz (Meshtastic LongFast). 41.67 kHz is not supported. One channel is watched at a time
+(a band of 1–2 MHz), not the whole 26 MHz band at once.
 
 ## Web page
 
     ./web.py --demo   # try it with simulated signals
     ./web.py          # this computer only, http://localhost:9393
-    ./web.py --lan    # also from other devices on your network
+    ./web.py --lan    # also from other devices on your network; it prints the address to open
 
-While it collects, the page shows a live spectrum and waterfall.
+While it collects, the page shows a live spectrum and waterfall. Its tabs: **Overview** (controls,
+spectrum, signals over time), **Messages** (what decoded packets say), **Nodes** (every node heard,
+its name, battery and reported position, and a **Find** link that starts direction finding on it),
+**Packets**, **Other** signals, and **Find** (direction finding). On a phone the tabs sit along
+the bottom. "Add to Home screen" (or Chrome's "Install") opens it like an app.
+
+### Android app
+
+Download `lora-monitor.apk` from the [Android app release](https://github.com/baggedlunch12/lora-monitor/releases/tag/android) on the
+phone and open it (allow installing from the browser when asked). The app finds the receiver on
+your Wi-Fi network (or you type its address), shows its pages full screen, keeps the screen on,
+and can use the phone's GPS for a direction-finding spot, so the receiver needs no GPS of its own.
+The radio stays on the Pi or Gateworks board: Android cannot drive a KrakenSDR or a B205mini.
+GitHub builds the APK (`.github/workflows/android.yml`) whenever `android/` changes.
 
 Start and stop the monitor, browse signals, view recordings as spectrograms, and label the ones
 that are not LoRa. With `--lan`, anyone on your network can do all of that: there is no password,
@@ -119,6 +158,11 @@ array faces on the page; save after a few packets, then do the same from another
   has a quality in dB; under 2 dB (pure noise reaches 1.5) it is left out. When combining,
   bearings far from the rest, mostly reflections, are left out.
 - A Pi 4 keeps up with five channels at 1 MS/s (about 40% of its time).
+- Each packet is decoded once it ends, and its bearing is labelled with the node that transmitted
+  that copy: the sender if heard directly, otherwise the relay. **Take bearings from** keeps one
+  node's bearings and drops everyone else's.
+- A node that reports its GPS position checks the array: the page shows its measured bearing
+  next to the bearing worked out from the two positions, and how far apart they are.
 
 A USB GPS (NMEA over serial) is logged while the web page runs, or with `./gps.py`. If it is not
 found by itself, use `./web.py --gps /dev/ttyUSB0`. Positions are in the `track` table and are
@@ -128,7 +172,7 @@ matched to packets by time.
 
 `monitor.py` and `kraken.py` run the B205mini and the KrakenSDR, `doa.py` turns five channels into a bearing, `lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
 with unknown settings, `web.py`, `web.html` and `df.html` are the web pages,
-`decode.py` reads Meshtastic headers, `df.py` and `dfsession.py` do the direction finding, `gps.py` reads the GPS, and `synth.py` makes test signals.
+`decode.py` turns LoRa symbols into bytes, `protocols.py` reads Meshtastic, MeshCore and LoRaWAN, `nodes.py` lists the nodes heard, `df.py` and `dfsession.py` do the direction finding, `gps.py` reads the GPS, and `synth.py` makes test signals. `android/` is the Android app, `static/` the app manifest and icons, and `hardware/` the KrakenSDR antenna base.
 
 ## License
 

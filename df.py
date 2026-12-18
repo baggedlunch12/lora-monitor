@@ -26,12 +26,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 import numpy as np
 from scipy.fft import fft
+from decode import decode
 from lora_dsp import channelize, detect, identify
 from monitor import DATA, RADIOS, Store, limits, open_radio
+from protocols import read, summary
 
 HOP = 0.5
 MAX_KHZ = 500         # as wide as a Pi 4 can follow without falling behind
 MIN_QUALITY = 2.0     # dB; pure noise reaches about 1.5
+LONGEST_S = 4.0       # a packet is decoded once it has ended; this long at most (255 bytes at SF11, 250 kHz: 3.1 s)
 
 
 def plan(bw):
@@ -54,11 +57,52 @@ class Finder:
         self.keep = math.ceil((HOP + 40 * self.symbol) * self.rate)
         self.pool = ThreadPoolExecutor(4)
         self.packets = []
+        self.longest = min(LONGEST_S, 400 * self.symbol)
         self.clear()
 
     def clear(self):
         self.tail = np.zeros(round((self.BEFORE + self.AFTER) * self.fs), np.complex64)
         self.buf, self.count = np.empty(0, np.complex64), 0
+        # The channel, kept for decoding a packet once it ends: (time of the first sample, samples).
+        self.history = deque()
+        self.pending = []                # packets found but not yet over
+
+    def remember(self, new, end):
+        self.history.append((end - len(new) / self.rate, new))
+        while self.history and self.history[0][0] < end - self.longest - 2 * HOP:
+            self.history.popleft()
+
+    def finished(self, now):
+        """Packets that have ended since the last call, decoded: [(d, bytes or None)]."""
+        done, still = [], []
+        for d in self.pending:
+            info, body = {}, None
+            if now >= getattr(d, "ready", d.time + 30 * self.symbol):
+                body = self.decode(d, info)
+                if info.get("symbols"):     # the header says how long it is: try again once it should be over
+                    d.ready = d.time + (24 + info["symbols"]) * self.symbol
+            if body or (info and not info.get("short")) or now > d.time + self.longest:
+                done.append((d, body))      # read, or failed for good, or never ended
+            else:
+                still.append(d)
+        self.pending = still
+        return done
+
+    def decode(self, d, info=None):
+        """The packet's bytes, from the channel's history, or None if it is not over or fails its checksum."""
+        if not self.history:
+            return None
+        start = d.time - 0.01
+        parts = [(t, y) for t, y in self.history if t + len(y) / self.rate > start]
+        if not parts:
+            return None
+        t0, y = parts[0][0], np.concatenate([y for _, y in parts])
+        y = y[max(0, round((start - t0) * self.rate)) :]
+        if len(y) % 2:
+            y = y[:-1]
+        # Centred on the packet, at twice its bandwidth: one FFT over the packet, once or twice per packet.
+        z = channelize(fft(y), d.offset_hz, self.rate, 2 * self.bw)
+        return decode(z, self.sf, self.bw, round(0.01 * 2 * self.bw), info)
 
     def cut(self, block):
         """Returns the channel's new samples, and its power in steps of SLICE/2."""
@@ -75,20 +119,22 @@ class Finder:
             halves = np.array_split(narrow[skip : skip + round(self.SLICE * self.bw)], 2)
             power = [h.mean() for h in halves]
             if not self.sf:
-                return np.empty(0), power              # only the strength is wanted
+                return np.empty(0), np.empty(0), power              # only the strength is wanted
             y = channelize(spectrum, bin_ * self.fs / n, self.fs, self.rate)
-            turn = np.exp(-2j * np.pi * (bin_ * (self.count + a) % n) / n)      # keeps phase across slices
-            return y[first : first + size] * np.complex64(turn), power
+            turn = np.complex64(np.exp(-2j * np.pi * (bin_ * (self.count + a) % n) / n))      # keeps phase across slices
+            return y[first : first + size] * turn, None, power
         parts = list(self.pool.map(one, range(0, len(block), hop)))
         self.count += len(block)
         self.tail = x[-len(self.tail) :]
-        return (np.concatenate([y for y, _ in parts]).astype(np.complex64),
-                np.array([p for _, both in parts for p in both]) + 1e-15)
+        return (np.concatenate([y for y, _, _ in parts]).astype(np.complex64),
+                np.array([p for _, _, both in parts for p in both]) + 1e-15)
 
     def feed(self, block, now):
         """block: the newest samples, ending at time now. Returns (event, new packets)."""
         new, p = self.cut(block)
         self.buf = np.concatenate([self.buf, new])[-self.keep :]
+        if self.sf and self.rate == 4 * self.bw:      # odd widths (41.67 kHz) are not decoded
+            self.remember(new, now - self.AFTER)
         event = {"t": now, "level": round(float(10 * np.log10(p.mean())), 1),
                  "peak": round(float(10 * np.log10(p.max())), 1),
                  "clipped": bool(np.abs(block.view(np.float32)).max() > 0.95)}
@@ -110,6 +156,7 @@ class Finder:
             self.packets = [*self.packets[-50:], t]
             d.time = t
             new.append(d)
+            self.pending.append(d)
         return new
 
 
@@ -303,10 +350,18 @@ def main():
                         found.append({"t": now, "bearing": seen["bearing"], "quality": seen["quality"]})
                         event["doa"] = {**seen, "t": now}
                 event["bearings"] = found
-            print("@" + json.dumps(event), flush=True)
-            for d in packets:
+            # Packets that have ended: what they said, and who sent the copy heard.
+            event["decoded"] = []
+            for d, body in finder.finished(now):
+                d.body, d.header = body, read(body, d.sync) if body else None
+                if d.header:
+                    event["decoded"].append({"t": d.time, "summary": summary(d.header),
+                                             **{k: d.header.get(k) for k in ("protocol", "kind", "tier", "sender", "heard",
+                                                                              "hops", "position", "name", "short_name", "text")
+                                                if d.header.get(k) is not None}})
                 d.offset_hz += finder.offset
                 store.add(datetime.fromtimestamp(d.time, timezone.utc), "df", centre, d)
+            print("@" + json.dumps(event), flush=True)
     except KeyboardInterrupt:
         pass
 

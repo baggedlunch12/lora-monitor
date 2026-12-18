@@ -130,8 +130,12 @@ def read_symbols(y, sf, bw, start):
     return symbols()
 
 
-def decode(y, sf, bw, start):
-    """Bytes of the packet in y (IQ at twice the bandwidth), or None if they fail the checksum."""
+def decode(y, sf, bw, start, info=None):
+    """Bytes of the packet in y (IQ at twice the bandwidth), or None if they fail the checksum.
+
+    info, a dict, if given: "short" is set True when y ends before the packet does, and "symbols"
+    to how many symbols follow the down-chirps, once the header says.
+    """
     symbols = read_symbols(y, sf, bw, start)
     if symbols is None or sf < 7:
         return None
@@ -139,6 +143,8 @@ def decode(y, sf, bw, start):
     def block(bits, cr):
         values = [v for _, v in zip(range(4 + cr), symbols)]
         if len(values) < 4 + cr:
+            if info is not None:
+                info["short"] = True
             return None
         v = (np.array(values) - 1) % 2**sf
         return nibbles(v >> (sf - bits), bits, cr)
@@ -157,6 +163,9 @@ def decode(y, sf, bw, start):
         return None
     slow = 2**sf / bw > 0.016                              # long symbols carry two bits fewer
     data = list(head[5:])
+    if info is not None:
+        bits = sf - 2 if slow else sf
+        info["symbols"] = 8 + -(-max(0, 2 * (length + 2) - len(data)) // bits) * (4 + cr)
     while len(data) < 2 * (length + 2):
         more = block(sf - 2 if slow else sf, cr)
         if more is None:
@@ -168,22 +177,6 @@ def decode(y, sf, bw, start):
     if length < 2 or crc16(body[:-2]) ^ body[-1] ^ body[-2] << 8 != int(raw[length]) | int(raw[length + 1]) << 8:
         return None
     return body
-
-
-def meshtastic(body):
-    """Who sent a packet, to whom, and how it got here, from its unencrypted header.
-
-    hops: times it was repeated. relay: last byte of the number of the node that sent this copy,
-    which is the one whose signal was received (0 if its firmware does not say).
-    """
-    if not body or len(body) < 16:
-        return None
-    to, sender, number = (int.from_bytes(body[i : i + 4], "little") for i in (0, 4, 8))
-    if sender in (0, EVERYONE):
-        return None
-    left, first = body[12] & 7, body[12] >> 5
-    return {"sender": sender, "receiver": to, "packet": number,
-            "hops": first - left if first >= left and first else None, "relay": body[15]}
 
 
 def node(number):

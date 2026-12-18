@@ -1,0 +1,44 @@
+plugins {
+    id "com.android.application"
+}
+
+// The release is signed with the key in ANDROID_KEYSTORE (a PKCS12 file) when it is there, so each new
+// APK installs over the last; without it, with the debug key.
+def keystore = System.getenv("ANDROID_KEYSTORE")
+
+android {
+    namespace "io.github.loramonitor"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "io.github.loramonitor"
+        minSdk 26
+        targetSdk 34
+        versionCode((project.findProperty("versionCode") ?: "1") as int)
+        versionName "1.0." + (project.findProperty("versionCode") ?: "1")
+    }
+
+    signingConfigs {
+        release {
+            if (keystore) {
+                storeFile file(keystore)
+                storeType "pkcs12"
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias "lora-monitor"
+                keyPassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

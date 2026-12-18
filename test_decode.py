@@ -1,6 +1,7 @@
 import unittest
 import numpy as np
-from decode import decode, meshtastic, node
+from decode import decode, node
+from protocols import meshtastic
 from lora_dsp import scan
 from monitor import cut
 from synth import encode, frame, noise, place
@@ -33,15 +34,15 @@ class Decode(unittest.TestCase):
                 body = (header(0xA1B2C3D4) + bytes(range(64)))[:length]
                 h = self.packet(sf, bw, body, 10, cr, seed=length + sf)
                 self.assertIsNotNone(h, (sf, bw, cr, length))
-                self.assertEqual((h["sender"], h["receiver"], h["packet"], h["hops"], h["relay"]),
-                                 (0xA1B2C3D4, 0xFFFFFFFF, 0x1234, 1, 0x5D))
+                self.assertEqual((h["sender"], h["receiver"], h["packet"], h["hops"], h["relay"], h["heard"]),
+                                 ("!a1b2c3d4", "everyone", 0x1234, 1, 0x5D, "relay …5d"))
 
     def test_weak_and_drifting(self):
         for length, snr in ((60, -12), (196, -9)):
             body = header(0xA1B2C3D4) + bytes(length - 16)
             for ppm in (-20, 0, 20):
                 got = [self.packet(11, 250_000, body, snr, ppm=ppm, seed=s) for s in range(4)]
-                self.assertGreaterEqual(sum(h is not None and h["sender"] == 0xA1B2C3D4 for h in got), 3, (length, ppm))
+                self.assertGreaterEqual(sum(h is not None and h["sender"] == "!a1b2c3d4" for h in got), 3, (length, ppm))
 
     def test_damage_is_never_reported(self):
         rng = np.random.default_rng(5)
@@ -53,7 +54,7 @@ class Decode(unittest.TestCase):
             f = frame(11, 250_000, 500_000, 0x2B, preamble=16, payload=symbols)
             y[5000 : 5000 + len(f)] += f[: y_len - 5000]
             body = decode(y, 11, 250_000, 5000)
-            wrong += body is not None and meshtastic(body)["sender"] != 0xA1B2C3D4
+            wrong += body is not None and meshtastic(body)["sender"] != "!a1b2c3d4"
         self.assertEqual(wrong, 0)
         self.assertIsNone(decode(noise(y_len, rng), 11, 250_000, 5000))
 

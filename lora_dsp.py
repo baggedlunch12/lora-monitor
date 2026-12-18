@@ -103,7 +103,7 @@ def detect(x, sf, bw, fs):
             f -= fs
         found.append(Detection(int((r + tau) * n), f, sf, bw,
                                10 * np.log10(strength / chips), strength,
-                               noise=float(level[rows, c // seg].mean()) / n,
+                               noise=float(level[rows, min(c // seg, level.shape[1] - 1)].mean()) / n,
                                floor=float(level[rows].min(axis=1).mean()) / n))
     return found
 

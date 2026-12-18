@@ -3,6 +3,8 @@
 With a KrakenSDR array, bearings come from df.py directly, relative to the array's heading;
 the page says which way that is, and saving combines the bearings heard at this spot.
 """
+import json
+from pathlib import Path
 import math
 import random
 import sqlite3
@@ -11,6 +13,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from df import fit_bearing, locate, pattern
+from protocols import summary
 from doa import combine
 from gps import SCHEMA as TRACK_SCHEMA, Track, metres
 
@@ -33,6 +36,8 @@ class DfSession:
         self.look = self.calibration = None
         self.doa = deque(maxlen=300)               # bearings heard at this spot, relative to the array
         self.since = time.time()                   # ones heard before this belong elsewhere
+        self.decoded = deque(maxlen=60)            # what packets said, once they ended
+        self.only = None                           # a node to take bearings from, or None for all
 
     def rows(self, sql, args=()):
         if not self.path.exists():
@@ -82,6 +87,12 @@ class DfSession:
                 self.look = e["doa"] or self.look
                 self.calibration = e.get("array")
                 self.doa.extend(b for b in e.get("bearings", []) if b["t"] >= self.since)
+            # A packet is decoded once it ends, after its bearing: label both with who sent the copy heard.
+            for d in e.get("decoded", []):
+                self.decoded.append(d)
+                for b in (*self.packets, *self.doa):
+                    if abs(b["t"] - d["t"]) < 0.002:
+                        b.update(node=d.get("heard"), summary=d.get("summary"))
             if not self.armed:
                 return
             since = self.armed["t"]
@@ -124,6 +135,40 @@ class DfSession:
         return self.rows("SELECT id, direction, strength FROM df_samples WHERE spot=? AND target=? ORDER BY id",
                          (self.spot, self.key))
 
+    def follow_only(self, node):
+        """Take bearings only from packets this node transmitted (None: from all)."""
+        with self.lock:
+            self.only = node or None
+
+    def chosen(self):
+        return [b for b in self.doa if not self.only or b.get("node") == self.only]
+
+    def nodes(self, heading=None):
+        """Nodes heard here with bearings: how many, their combined bearing, and for a node that reports
+        where it is, the bearing to that place, so the array can be checked against it."""
+        import nodes
+        out = {}
+        for b in self.doa:
+            if b.get("node"):
+                out.setdefault(b["node"], {"node": b["node"], "raw": []})["raw"].append(b["bearing"])
+        if not out:
+            return []
+        known = {n["node"]: n for n in nodes.table(self.path, 5000)}
+        here = self.position()
+        for n in out.values():
+            raw = n.pop("raw")
+            n["bearings"] = len(raw)
+            if heading is not None and (c := combine([(b + heading) % 360 for b in raw])).get("bearing") is not None:
+                n["measured"], n["spread"] = c["bearing"], c["spread"]
+            k = known.get(n["node"], {})
+            n.update({key: k[key] for key in ("name", "short_name", "position") if key in k})
+            if here and k.get("position"):
+                expect, dist = nodes.bearing_to(here, k["position"])
+                n["expected"], n["distance_m"] = round(expect, 1), round(dist)
+                if "measured" in n:
+                    n["error"] = round((n["measured"] - expect + 180) % 360 - 180, 1)
+        return sorted(out.values(), key=lambda n: -n["bearings"])
+
     def clear_doa(self):
         with self.lock:
             self.doa.clear()
@@ -135,7 +180,7 @@ class DfSession:
             if heading is None:
                 return {"reason": "Set which way the array faces."}
             with self.lock:
-                return combine([(b["bearing"] + heading) % 360 for b in self.doa])
+                return combine([(b["bearing"] + heading) % 360 for b in self.chosen()])
         s = self.samples()
         return fit_bearing([r["direction"] for r in s], [r["strength"] for r in s])
 
@@ -159,7 +204,9 @@ class DfSession:
             return {"target": self.target, "live": self.live, "now": time.time(), "spot": self.spot,
                     "packets": list(self.packets), "armed": self.armed, "message": self.message,
                     "samples": s, "estimate": self.estimate(heading),
-                    "array": self.array, "look": self.look, "calibration": self.calibration, "doa": list(self.doa)[-100:],
+                    "array": self.array, "look": self.look, "calibration": self.calibration,
+                    "doa": self.chosen()[-100:], "only": self.only, "nodes": self.nodes(heading),
+                    "decoded": list(self.decoded)[-20:],
                     "position": self.position(), "manual": bool(self.manual),
                     "gps": self.gps.summary() if self.gps else None}
 
@@ -197,6 +244,10 @@ class DemoWorld:
     """A pretend transmitter, GPS and radio, so the page can be practised without hardware."""
     SPOTS = [(0, 0), (420, -60), (180, 330), (-150, 260)]       # metres from the start
     HIDDEN = (260, 190)
+    # Two pretend Meshtastic nodes: the hidden one, and one that reports where it is, which shows
+    # how the array is checked against a known position.
+    NODES = [{"node": "!d3a0b1c2", "name": "Hidden node", "short_name": "HIDE", "xy": HIDDEN, "tells": False},
+             {"node": "!d3a0f00d", "name": "Hilltop relay", "short_name": "HILL", "xy": (-500, 900), "tells": True}]
     ORIGIN = (39.8283, -98.5795)
 
     def __init__(self, path):
@@ -210,6 +261,11 @@ class DemoWorld:
 
     def xy(self):
         return self.SPOTS[(self.session.spot - self.first) % len(self.SPOTS)] if self.session else self.SPOTS[0]
+
+    def place(self, xy):
+        x, y = xy
+        return (self.ORIGIN[0] + y / 111_320,
+                self.ORIGIN[1] + x / (111_320 * math.cos(math.radians(self.ORIGIN[0]))))
 
     def now(self):
         x, y = self.xy()
@@ -237,7 +293,10 @@ class DemoWorld:
 
     def step(self, packet):
         now, (x, y) = time.time(), self.xy()
-        dx, dy = self.HIDDEN[0] - x, self.HIDDEN[1] - y
+        self.sent = getattr(self, "sent", 0) + bool(packet)
+        # The reference node only with an array: a turned antenna would mix the two up.
+        who = self.NODES[1] if packet and self.session.array and self.sent % 3 == 0 else self.NODES[0]
+        dx, dy = who["xy"][0] - x, who["xy"][1] - y
         towards, far = math.degrees(math.atan2(dx, dy)), max(5, math.hypot(dx, dy))
         armed = self.session.armed
         pointing = armed["direction"] if armed else self.pointing
@@ -254,10 +313,12 @@ class DemoWorld:
                 db.execute(TRACK_SCHEMA)
                 db.execute("INSERT OR REPLACE INTO track VALUES(?,?,?,0,9,0.9,NULL)", (now, *self.now()))
                 t = self.session.target
-                db.execute("INSERT INTO detections(time,band,freq_hz,sf,bw,snr_db,network,verified,power_dbfs,gain) "
-                           "VALUES(?,'df',?,?,?,?,'Meshtastic',1,?,?)",
+                said = self.said(who)
+                db.execute("INSERT INTO detections(time,band,freq_hz,sf,bw,snr_db,network,verified,power_dbfs,gain,"
+                           "node,heard,protocol,kind,tier,hops,contents) VALUES(?,'df',?,?,?,?,'Meshtastic',1,?,?,?,?,?,?,?,0,?)",
                            (datetime.fromtimestamp(now, timezone.utc).isoformat(), t["freq"] * 1e6, t["sf"], t["bw"] * 1e3,
-                            round(strength - floor, 1), strength + self.gain, self.gain))
+                            round(strength - floor, 1), strength + self.gain, self.gain, who["node"], who["node"],
+                            "Meshtastic", said["kind"], "verified", json.dumps(said)))
                 db.commit()
             finally:
                 db.close()
@@ -268,14 +329,31 @@ class DemoWorld:
             look = demo_look(array, rel, self.session.target["freq"] * 1e6)
             event.update(doa={**look, "t": now} if packet else None,
                          array={"calibrated": round(now) - 5, "alike": 0.97},
-                         bearings=[{"t": now, "bearing": look["bearing"], "quality": look["quality"]}] if packet else [])
+                         bearings=[{"t": now - 0.05, "bearing": look["bearing"], "quality": look["quality"]}] if packet else [])
             for p in packets:
                 p.update(bearing=look["bearing"], quality=look["quality"])
+        if packet:
+            said = self.said(who)
+            event["decoded"] = [{"t": now - 0.05, "summary": summary(said), **said}]
         self.session.event(event)
+
+    def said(self, who):
+        """What the pretend node's packet holds, as protocols.read would give it."""
+        out = {"protocol": "Meshtastic", "tier": "verified", "sender": who["node"], "heard": who["node"], "hops": 0}
+        if who["tells"]:
+            lat, lon = self.place(who["xy"])
+            out.update(kind="position", position={"lat": round(lat, 6), "lon": round(lon, 6)})
+        elif self.sent % 2:
+            out.update(kind="node info", name=who["name"], short_name=who["short_name"])
+        else:
+            out.update(kind="text", text="testing 1 2 3")
+        return out
 
     @staticmethod
     def reset(path):
         db = sqlite3.connect(path, timeout=20)
+        from monitor import Store
         db.executescript(SCHEMA + ";" + TRACK_SCHEMA)
+        Store(Path(path).parent, 1).db.close()               # the detections table, with every column
         db.executescript("DELETE FROM df_samples; DELETE FROM bearings; DELETE FROM track; DELETE FROM detections WHERE band='df'")
         db.close()

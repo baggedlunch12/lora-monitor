@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import numpy as np
+import protocols
 from scipy.fft import fft
 from df import MAX_KHZ
 from dfsession import DemoWorld, DfSession
@@ -205,8 +206,9 @@ class Data:
         since = "" if not hours else (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
         one = lambda sql: (self.query(sql, (since,)) or [{"n": 0}])[0]["n"]
         return {
-            "lora": self.query("SELECT id, time, freq_hz, sf, bw, snr_db, sync, network, airtime_ms, sender, receiver, packet, hops, relay FROM "
-                               "detections WHERE time >= ? ORDER BY time DESC LIMIT 2000", (since,)),
+            "lora": [self.readable(r) for r in self.query(
+                "SELECT id, time, freq_hz, sf, bw, snr_db, sync, network, airtime_ms, sender, receiver, packet, hops, relay, "
+                "protocol, kind, node, heard, tier, contents FROM detections WHERE time >= ? ORDER BY time DESC LIMIT 2000", (since,))],
             "lora_total": one("SELECT count(*) n FROM detections WHERE time >= ?"),
             "bursts": self.query("SELECT id, time, freq_hz, bw_hz, duration_ms, snr_db, continuous, label, "
                                  "clip IS NOT NULL recorded FROM bursts WHERE time >= ? AND label IS NOT 'lora' "
@@ -214,6 +216,18 @@ class Data:
             "burst_total": one("SELECT count(*) n FROM bursts WHERE time >= ? AND label IS NOT 'lora'"),
             "labels": self.query("SELECT label, count(*) n FROM bursts WHERE label IS NOT NULL "
                                  "AND clip IS NOT NULL GROUP BY 1 ORDER BY 2 DESC")}
+
+    @staticmethod
+    def readable(row):
+        """A packet row with its decoded contents as a line of text, and the few fields pages show."""
+        from protocols import summary
+        c = json.loads(row.pop("contents") or "null")
+        row["summary"] = summary(c) if c else None
+        if c:
+            row.update({k: c[k] for k in ("text", "position", "name", "channel") if k in c})
+            if c.get("receiver"):
+                row["to"] = c["receiver"]
+        return row
 
     def label(self, burst, label):
         if label is not None and label not in LABELS:
@@ -256,6 +270,10 @@ class Data:
                 "range_db": round(float(high - low))}
 
 
+STATIC = {"/manifest.webmanifest": "application/manifest+json", "/icon-192.png": "image/png",
+          "/icon-512.png": "image/png", "/icon-maskable-512.png": "image/png"}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "lora-monitor"
 
@@ -272,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                         "connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'")
+                         "connect-src 'self'; img-src 'self' data:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -298,10 +316,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply((HERE / "web.html").read_bytes(), kind="text/html; charset=utf-8")
             if url.path == "/df":
                 return self.reply((HERE / "df.html").read_bytes(), kind="text/html; charset=utf-8")
+            if url.path in STATIC:                     # the app manifest and its icons
+                return self.reply((HERE / "static" / url.path[1:]).read_bytes(), kind=STATIC[url.path])
             if url.path == "/api/df":
                 heading = number(q, "heading", -720, 720) if q.get("heading") else None
                 return self.reply({**app.session.state(heading), "running": app.following(), "busy": app.collector.running(),
                                    "demo": app.demo, "log": list(app.collector.log)[-5:]})
+            if url.path == "/api/nodes":
+                import nodes
+                return self.reply({"nodes": nodes.table(app.collector.data / "detections.db")})
             if url.path == "/api/df/map":
                 return self.reply(app.session.map())
             if url.path == "/api/status":
@@ -310,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
                     "running": running, "mode": c.mode if running else None, "since": c.since if running else None,
                     "log": list(c.log)[-60:], "radio": radio_present(app.collector.radio),
                     "radio_name": RADIO_NAMES[app.collector.radio], "gain_max": limits(app.collector.radio)[2],
-                    "demo": app.demo, "temp_c": temperature(),
+                    "demo": app.demo, "temp_c": temperature(), "contents": protocols.Keys(app.collector.data / "keys.json").contents,
                     "free_gb": shutil.disk_usage(app.data.root).free / 1e9, "labels": LABELS,
                     "bands": {k: v["freq"] for k, v in BANDS.items()}, "ranges": RANGES})
             if url.path == "/api/spectrum":
@@ -367,6 +390,11 @@ class Handler(BaseHTTPRequestHandler):
                 if here:
                     here = number({"latitude": here[0]}, "latitude", -90, 90), number({"longitude": here[1]}, "longitude", -180, 180)
                 app.session.new_spot(here or None)
+            elif self.path == "/api/df/only":
+                node = req.get("node")
+                if node is not None and (not isinstance(node, str) or len(node) > 40):
+                    raise ValueError("bad node")
+                app.session.follow_only(node)
             elif self.path == "/api/df/save":
                 app.session.save(number(req, "heading", -720, 720) if "heading" in req else None)
             elif self.path == "/api/df/delete":

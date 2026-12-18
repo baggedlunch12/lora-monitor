@@ -22,7 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 import numpy as np
 from scipy.fft import fft
-from decode import decode, meshtastic, node
+from decode import decode, node
+from protocols import read, summary
 from lora_dsp import channelize, scan
 
 K = 1000
@@ -43,8 +44,12 @@ DATA = Path(__file__).resolve().parent / "data"
 SCHEMA = """CREATE TABLE IF NOT EXISTS detections(
  id INTEGER PRIMARY KEY, time TEXT, band TEXT, freq_hz INTEGER, sf INTEGER, bw INTEGER,
  snr_db REAL, sync INTEGER, network TEXT, verified INTEGER, airtime_ms REAL, clip TEXT,
- power_dbfs REAL, gain REAL, sender INTEGER, receiver INTEGER, packet INTEGER, hops INTEGER, relay INTEGER)"""
-ADDED = {"power_dbfs": "REAL", "gain": "REAL", **dict.fromkeys(("sender", "receiver", "packet", "hops", "relay"), "INTEGER")}
+ power_dbfs REAL, gain REAL, sender INTEGER, receiver INTEGER, packet INTEGER, hops INTEGER, relay INTEGER,
+ payload BLOB, protocol TEXT, kind TEXT, node TEXT, heard TEXT, tier TEXT, contents TEXT)"""
+# sender, receiver, packet, relay: Meshtastic's numbers. node: who made the packet in any protocol;
+# heard: who transmitted the copy received; contents: protocols.read's dict, as JSON.
+ADDED = {"power_dbfs": "REAL", "gain": "REAL", **dict.fromkeys(("sender", "receiver", "packet", "hops", "relay"), "INTEGER"),
+         "payload": "BLOB", **dict.fromkeys(("protocol", "kind", "node", "heard", "tier", "contents"), "TEXT")}
 
 
 def read_file(fh, fs):
@@ -57,7 +62,7 @@ def read_file(fh, fs):
 def cut(x, d, fs, longest):
     """The packet's channel at twice its bandwidth, from 10 ms before it, and its airtime.
 
-    Also reads the header of Meshtastic packets into d.header.
+    Also decodes the packet into d.body (its bytes) and d.header (what protocols.read makes of them).
     """
     rate, tenth = d.bw * 2, fs // 10       # whole tenths of a second keep the FFT sizes fast
     start = max(0, d.sample - fs // 100)
@@ -67,8 +72,8 @@ def cut(x, d, fs, longest):
     y = channelize(fft(x), d.offset_hz, fs, rate)
     first = round((d.sample - start) / fs * rate)
     air = airtime(y[first:], rate, d.noise * rate / fs, 2**d.sf / d.bw)
-    if d.network == "Meshtastic":
-        d.header = meshtastic(decode(y, d.sf, d.bw, first))
+    d.body = decode(y, d.sf, d.bw, first)
+    d.header = read(d.body, d.sync) if d.body else None
     return y[: first + int(((air or longest) + 0.02) * rate)], air
 
 
@@ -99,7 +104,9 @@ class Store:
 
     def add(self, when, band, centre, d, y=None, air=None):
         """Log one packet, and keep its recording y if there is one."""
-        freq, rate, h = round(centre + d.offset_hz), d.bw * 2, d.header or {}
+        freq, rate, h = round(centre + d.offset_hz), d.bw * 2, getattr(d, "header", None) or {}
+        mesh = h.get("protocol") == "Meshtastic"
+        number = lambda k: int(h[k][1:], 16) if mesh and str(h.get(k, "")).startswith("!") else None
         name = f"{when:%Y%m%dT%H%M%S.%f}_{freq}_sf{d.sf}_bw{d.bw}"
         if y is None:
             name = None
@@ -107,12 +114,16 @@ class Store:
             save_clip(self.clips / name, y, rate, freq, when,
                       f"LoRa SF{d.sf} BW{d.bw} sync={d.sync} {d.network}")
         self.db.execute("INSERT INTO detections(time, band, freq_hz, sf, bw, snr_db, sync, network, verified, "
-                        "airtime_ms, clip, power_dbfs, gain, sender, receiver, packet, hops, relay) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "airtime_ms, clip, power_dbfs, gain, sender, receiver, packet, hops, relay, "
+                        "payload, protocol, kind, node, heard, tier, contents) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (when.isoformat(), band, freq, d.sf, d.bw, round(d.snr_db, 1), d.sync,
                          d.network, d.verified, air and round(air * 1000), name,
                          round(d.power_db, 1), self.gain,
-                         *(h.get(k) for k in ("sender", "receiver", "packet", "hops", "relay"))))
+                         number("sender"), number("receiver") if h.get("receiver") != "everyone" else 0xFFFFFFFF if mesh else None,
+                         h.get("packet"), h.get("hops"), h.get("relay") if mesh else None,
+                         getattr(d, "body", None), h.get("protocol"), h.get("kind"), h.get("sender"), h.get("heard"),
+                         h.get("tier"), json.dumps(h) if h else None))
         self.db.commit()
         if name:
             prune(self.clips, self.max_bytes)
@@ -120,7 +131,8 @@ class Store:
         print(f"{when:%H:%M:%S} {freq / 1e6:9.4f} MHz  SF{d.sf:<2} BW{d.bw / 1e3:<5.5g} "
               f"SNR {d.snr_db:5.1f} dB  sync {sync:4}  {d.network}"
               f"{'' if d.verified else '  (unverified)'}"
-              + (f"  from {node(h['sender'])} to {node(h['receiver'])}" if h else ""), flush=True)
+              + (f"  from {h['sender']}" if h.get("sender") else "")
+              + (f"  {summary(h)}" if h else ""), flush=True)
 
 
 def save_clip(path, y, rate, freq, when, description):

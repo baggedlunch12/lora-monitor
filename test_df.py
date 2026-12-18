@@ -51,6 +51,31 @@ class Listener(unittest.TestCase):
             got += [(d.time, d.power_db, (a + hop) / fs - d.time) for d in packets]
         return sent, got, symbol
 
+    def test_decodes_packets_once_they_end(self):
+        from protocols import read
+        from synth import encode
+        from test_protocols import mesh_packet
+        for sf, bw, length in ((11, 250_000, 120), (9, 125_000, 40), (7, 500_000, 200)):
+            with self.subTest(sf=sf, bw=bw):
+                rng, f = np.random.default_rng(sf), Finder(bw, sf)
+                fs, body = f.fs, mesh_packet(1, b"x" * length)
+                osr = 16
+                base = frame(sf, bw, bw * osr, 0x2B, preamble=16, payload=encode(body, sf, bw), rng=rng)
+                n = round(len(base) * fs / (bw * osr))
+                pulse = np.interp(np.arange(n) * bw * osr / fs, np.arange(len(base)), base)
+                x = noise(int(n + 3 * fs), rng) * 1e-3
+                s = int(0.3 * fs)
+                x[s : s + n] += 0.05 * pulse * np.exp(2j * np.pi * (f.offset + 0.03 * bw) / fs * np.arange(n))
+                hop, done = round(HOP * fs), []
+                for a in range(0, len(x) - hop, hop):
+                    f.feed(x[a : a + hop], (a + hop) / fs)
+                    done += [(d, b, (a + hop) / fs) for d, b in f.finished((a + hop) / fs)]
+                self.assertEqual(len(done), 1)
+                d, got, when = done[0]
+                self.assertEqual(got, body)
+                self.assertEqual(read(got, 0x2B)["text"], "x" * length)
+                self.assertLess(when - (s + n) / fs, 2 * HOP + 0.01)          # soon after the packet ends
+
     def test_power_time_and_delay(self):
         levels = [-20, -32, -26, -41]
         for sf, bw in ((7, 125_000), (11, 250_000), (9, 100_000), (8, 500_000), (7, 62_500)):

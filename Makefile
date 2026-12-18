@@ -4,6 +4,7 @@ kernel.so: kernel.c
 test: kernel.so
 	python3 test_dsp.py
 	python3 test_decode.py
+	python3 test_protocols.py
 	python3 test_survey.py
 	python3 test_df.py
 	python3 test_web.py
