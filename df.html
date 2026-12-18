@@ -166,9 +166,9 @@ async function poll() {
   $("demo").hidden = !s.demo;
   $("hot").hidden = !(s.temp_c >= 80);
   $("hot").textContent = `The Pi is at ${Math.round(s.temp_c)} °C and will slow down to cool off, which can cost packets and bearings. Give it more air or let it cool.`;
-  const g = $("startGain");
-  if (g.max != s.gain_max) { g.max = s.gain_max; if (+g.value > s.gain_max) g.value = Math.min(40, s.gain_max); }
-  if (s.live) g.value = s.live.gain;
+  const box = $("startGain");
+  if (box.max != s.gain_max) { box.max = s.gain_max; if (+box.value > s.gain_max) box.value = Math.min(40, s.gain_max); }
+  if (s.live) box.value = s.live.gain;
   $("go").textContent = s.running ? "Stop" : "DF"; $("go").classList.toggle("primary", !s.running);
   for (const id of ["pick", "freq", "bw", "sf", "startGain"]) if ($(id).disabled !== s.running) $(id).disabled = s.running;
   const fresh = s.running && s.live && s.now - s.live.t < 5, lora = s.target && s.target.sf;
