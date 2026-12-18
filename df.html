@@ -58,6 +58,7 @@ td, th { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); } td:last
 <body>
 <main>
   <header class="row between wide"><h1>Planchette <small>· find a signal</small></h1><a href="/">Back to SilentVane</a></header>
+  <div class="card banner wide alert" id="hot" role="alert" hidden></div>
   <div class="card banner wide" id="demo" hidden>Practice mode: the transmitter, position and antenna are simulated. “Move to a new spot” walks you to the next place.</div>
 
   <section class="card wide">
@@ -66,7 +67,8 @@ td, th { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); } td:last
       <label>MHz <input type="number" id="freq" step="0.001" min="70" max="6000" required></label>
       <label>Width, kHz <input type="number" id="bw" step="any" min="5" max="500" required></label>
       <label>LoRa SF <select id="sf"><option value="">not LoRa</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option></select></label>
-      <button class="primary" id="go">Follow</button>
+      <label>Gain, dB <input type="number" id="startGain" step="1" min="0" max="49.6" value="40" style="width:70px"></label>
+      <button class="primary" id="go">DF</button>
     </form>
     <p class="note alert" id="error" role="alert" hidden></p>
   </section>
@@ -162,8 +164,13 @@ async function poll() {
   if ($("error").textContent === "Can't reach the Pi.") fail();
   state = s;
   $("demo").hidden = !s.demo;
-  $("go").textContent = s.running ? "Stop" : "Follow"; $("go").classList.toggle("primary", !s.running);
-  for (const id of ["pick", "freq", "bw", "sf"]) $(id).disabled = s.running;
+  $("hot").hidden = !(s.temp_c >= 80);
+  $("hot").textContent = `The Pi is at ${Math.round(s.temp_c)} °C and will slow down to cool off, which can cost packets and bearings. Give it more air or let it cool.`;
+  const g = $("startGain");
+  if (g.max != s.gain_max) { g.max = s.gain_max; if (+g.value > s.gain_max) g.value = Math.min(40, s.gain_max); }
+  if (s.live) g.value = s.live.gain;
+  $("go").textContent = s.running ? "Stop" : "DF"; $("go").classList.toggle("primary", !s.running);
+  for (const id of ["pick", "freq", "bw", "sf", "startGain"]) $(id).disabled = s.running;
   const fresh = s.running && s.live && s.now - s.live.t < 5, lora = s.target && s.target.sf;
   const p = s.packets[s.packets.length - 1], value = !fresh ? null : lora ? (p ? p.strength : null) : s.live.peak;
   $("strength").textContent = value == null ? "–" : value.toFixed(0);
@@ -175,7 +182,7 @@ async function poll() {
   $("heard").textContent = !s.running ? (s.busy ? "The radio is busy: stop the monitor first." : s.target && s.log.length ? "Stopped. " + s.log[s.log.length - 1] : "Not following a signal yet.")
     : !fresh ? (s.array ? "Starting the radio and calibrating…" : "Starting the radio…") : lora ? (p ? `Last packet ${Math.max(0, s.now - p.t).toFixed(0)} s ago${towards}, ${s.packets.length} so far` : "Listening. No packets yet.") : "Receiving.";
   if (fresh && (lora ? p && p.t > lastPacket : true)) { if (lora) { if (lastPacket) beep(part); lastPacket = p.t; } else beep(part); }
-  $("gainText").textContent = s.live ? s.live.gain : s.target ? s.target.gain : 50;
+  $("gainText").textContent = s.live ? s.live.gain : s.target ? s.target.gain : $("startGain").value;
   $("less").disabled = $("more").disabled = !fresh; $("clip").hidden = !(fresh && (s.live.clipped || (p && p.clipped && s.now - p.t < 5)));
   const arr = s.array, circle = arr && arr.shape === "circle";
   $("pointTitle").textContent = !arr ? "Point the antenna and measure" : circle ? "Which way ANT0 faces" : "Which way the array faces";
@@ -288,14 +295,14 @@ $("target").onsubmit = async e => {
     if (state.running) await api("/api/stop", {});
     else {
       lastPacket = 0; low = -110; high = -60;
-      await api("/api/start", { mode: "df", freq: $("freq").value, bw: $("bw").value, sf: $("sf").value, gain: state.target ? (state.live ? state.live.gain : state.target.gain) : 50 });
+      await api("/api/start", { mode: "df", freq: $("freq").value, bw: $("bw").value, sf: $("sf").value, gain: $("startGain").value });
       if (wanted) { await api("/api/df/only", { node: wanted }); wanted = null; }    // from a node's Find link
     }
   } catch (err) { fail(err.message); }
   $("go").disabled = false; poll(); map();
 };
 $("pick").onchange = () => { const v = $("pick").value.split("/"); if (v.length < 3) return; $("freq").value = v[0]; $("bw").value = v[1]; $("sf").value = v[2]; };
-const gain = step => act("/api/df/gain", () => ({ gain: Math.max(0, Math.min(76, state.live.gain + step)) }));
+const gain = step => act("/api/df/gain", () => ({ gain: Math.max(0, Math.min(state.gain_max, state.live.gain + step)) }));
 $("less").onclick = gain(-10); $("more").onclick = gain(10);
 $("measure").onclick = () => (state.armed ? act("/api/df/cancel") : act("/api/df/measure", () => ({ direction: trueDir() })))();
 $("save").onclick = act("/api/df/save", () => ({ heading: trueDir() }), map);

@@ -138,6 +138,11 @@ class Collector:
             self.proc.stdin.close()
 
 
+def sentence(text):
+    """An error message as the page shows it: first letter capital."""
+    return text[:1].upper() + text[1:]
+
+
 def gain_from(req, radio):
     """The gain asked for, in dB; 50 (or the radio's highest, if lower) when none is."""
     top = limits(radio)[2]
@@ -328,7 +333,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/df":
                 heading = number(q, "heading", -720, 720) if q.get("heading") else None
                 return self.reply({**app.session.state(heading), "running": app.following(), "busy": app.collector.running(),
-                                   "demo": app.demo, "log": list(app.collector.log)[-5:]})
+                                   "demo": app.demo, "log": list(app.collector.log)[-5:],
+                                   "gain_max": limits(app.collector.radio)[2], "temp_c": temperature()})
             if url.path == "/api/nodes":
                 import nodes
                 return self.reply({"nodes": nodes.table(app.collector.data / "detections.db")})
@@ -353,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
                 got = app.data.spectrogram(q["kind"], int(q["id"]))
                 return self.reply(got) if got else self.reply({"error": "no recording kept"}, 404)
         except (ValueError, KeyError, OverflowError) as e:
-            return self.reply({"error": str(e)}, 400)
+            return self.reply({"error": sentence(str(e))}, 400)
         self.reply({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -414,7 +420,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.reply({"error": "not found"}, 404)
         except (ValueError, KeyError, TypeError, IndexError, OSError, argparse.ArgumentTypeError) as e:
-            return self.reply({"error": str(e)}, 400)
+            return self.reply({"error": sentence(str(e))}, 400)
         self.reply({"ok": True})
 
 

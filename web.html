@@ -117,6 +117,7 @@ a.link { color: var(--s1); }
     <a href="#other" data-go="other"><svg viewBox="0 0 24 24"><path d="M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/></svg>Other</a>
     <a href="/df"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m12 12 4-6M12 3v2M12 19v2M3 12h2M19 12h2"/></svg>Planchette</a>
   </nav>
+  <div class="card banner" id="hot" role="alert" style="border-left-color:var(--bad)" hidden></div>
   <div class="card banner" id="demo" hidden>These are simulated signals, not real ones. Run <code>./web.py</code> without <code>--demo</code> to use the radio.</div>
 
   <section class="card" aria-label="Controls" data-tab="overview">
@@ -245,6 +246,8 @@ async function loadStatus() {
   }
   status = s;
   $("demo").hidden = !s.demo;
+  $("hot").hidden = !(s.temp_c >= 80);
+  $("hot").textContent = `The Pi is at ${Math.round(s.temp_c)} °C and will slow down to cool off, which can cost packets. Give it more air or let it cool.`;
   $("contentsOff").textContent = s.contents === false ? "Reading contents is turned off in data/keys.json: only headers are shown." : "";
   const item = (cls, text) => el("span", {}, el("i", { className: "dot " + cls }), text);
   const hot = s.temp_c >= 80;
