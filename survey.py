@@ -175,6 +175,8 @@ def main():
                         found, lora = survey.capture(x, round(a.freq * 1e6), fs, t0 + i * HOP_S)
                         print(f"{i * HOP_S:4} s: {len(found)} bursts, {len(lora)} LoRa", flush=True)
                 return
+            from sdr import stop_quickly
+            stop_quickly()
             radio, done = open_radio(a.radio, a.gain), 0
             survey.store.gain = radio.gain
             while not a.sweeps or done < a.sweeps:

@@ -14,6 +14,21 @@ from scipy.signal import firwin, upfirdn
 from monitor import HOP_S
 
 
+
+def stop_quickly(grace=2.0):
+    """On Ctrl+C or the web page's Stop: tidy up for `grace` seconds, then leave anyway.
+
+    Queued decoding and the radio's reader threads can otherwise hold the process for the
+    web server's full 20 s wait, until it is killed."""
+    import os, signal, threading
+    def stop(*_):
+        timer = threading.Timer(grace, lambda: (sys.stdout.flush(), os._exit(0)))
+        timer.daemon = True
+        timer.start()
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGINT, stop)
+
 class Soapy:
     """Same use as monitor.Radio: blocks() yields complex64 blocks, or None where samples were lost."""
 

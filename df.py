@@ -308,6 +308,8 @@ def main():
         radio = KrakenArray(a.gain)
         looker = Looker(a.array, a.size, a.freq * 1e6, finder)
     else:
+        from sdr import stop_quickly
+        stop_quickly()
         radio, looker = open_radio(a.radio, a.gain), None
     gain, skip = radio.gain, 0
     centre = round(a.freq * 1e6) - finder.offset

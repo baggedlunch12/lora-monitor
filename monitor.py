@@ -388,6 +388,8 @@ def main():
                 with a.file.open("rb") as fh:
                     print(process(read_file(fh, BANDS[a.band]["rate"]), a.band, store, pool, time.time()), "detections")
                 return
+            from sdr import stop_quickly
+            stop_quickly()
             radio = open_radio(a.radio, a.gain)
             store.gain = radio.gain
             while True:
