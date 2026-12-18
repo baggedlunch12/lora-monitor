@@ -212,6 +212,7 @@ class Web(unittest.TestCase):
         self.assertEqual(self.call("/api/start", {"mode": "df", "freq": 906.875, "bw": 250, "sf": 11})[0], 200)
         for spot in range(2):
             time.sleep(0.1)                     # packets are timed from their start, a little before now
+            self.assertEqual(self.call("/api/df/only", {"node": "!d3a0b1c2"})[0], 200)      # leave out the other node
             for _ in range(12):
                 world.step(True)
             s = self.call("/api/df?heading=0")[1]
@@ -219,20 +220,10 @@ class Web(unittest.TestCase):
             x, y = world.xy()
             towards = np.degrees(np.arctan2(world.HIDDEN[0] - x, world.HIDDEN[1] - y)) % 360
             self.assertLess(abs((s["estimate"]["bearing"] - towards + 180) % 360 - 180), 5)
-            # Decoded packets name the node heard; one that reports its position checks the array.
-            found = {n["node"]: n for n in s["nodes"]}
-            self.assertEqual(set(found), {"!d3a0b1c2", "!d3a0f00d"})
-            self.assertEqual(found["!d3a0b1c2"]["name"], "Hidden node")
-            self.assertNotIn("expected", found["!d3a0b1c2"])                     # it does not say where it is
-            hill = found["!d3a0f00d"]
-            self.assertLess(abs(hill["error"]), 8)
-            self.assertAlmostEqual(hill["expected"], np.degrees(np.arctan2(-500 - x, 900 - y)) % 360, delta=0.5)
-            self.assertEqual(self.call("/api/df/only", {"node": "!d3a0b1c2"})[0], 200)
             only = self.call("/api/df?heading=0")[1]
             self.assertTrue(only["doa"] and all(b["node"] == "!d3a0b1c2" for b in only["doa"]))
             self.assertEqual(only["estimate"]["left_out"], 0)                     # one transmitter: nothing stray
             self.assertEqual(self.call("/api/df/only", {"node": 5})[0], 400)
-            self.assertEqual(self.call("/api/df/only", {"node": None})[0], 200)
             names = {n["node"]: n for n in self.call("/api/nodes")[1]["nodes"]}
             self.assertEqual(names["!d3a0f00d"]["direct"] >= 1, True)
             self.assertIn("position", names["!d3a0f00d"])
@@ -250,6 +241,26 @@ class Web(unittest.TestCase):
         world.step(True)
         self.assertEqual(self.call("/api/df/delete", {"what": "doa"})[0], 200)
         self.assertEqual(self.call("/api/df?heading=0")[1]["doa"], [])
+        # With a compass, bearings heard while turning still agree, and nothing need be typed to save.
+        self.assertEqual(self.call("/api/df/heading", {"heading": "nan"})[0], 400)
+        self.assertEqual(self.call("/api/df/only", {"node": None})[0], 200)
+        x, y = world.xy()
+        time.sleep(0.1)
+        for facing in (0, 40, 130, 220, 310, 350, 75, 160, 20):
+            world.facing = facing
+            self.assertEqual(self.call("/api/df/heading", {"heading": facing})[0], 200)
+            time.sleep(0.12)                    # a packet is timed 0.05 s back: nearest the newest heading
+            self.call("/api/df/heading", {"heading": facing})
+            world.step(True)
+        s = self.call("/api/df?heading=123")[1]
+        towards = np.degrees(np.arctan2(world.HIDDEN[0] - x, world.HIDDEN[1] - y)) % 360
+        self.assertLess(abs((s["estimate"]["bearing"] - towards + 180) % 360 - 180), 8)
+        self.assertEqual((s["heading"], s["lob"]["heading"], len(s["doa"])), (20, 20, 9))
+        self.assertEqual(self.call("/api/df/save", {})[0], 200)
+        # A faint bearing is listed but is not the line shown.
+        world.session.event({"t": time.time(), "level": -110, "peak": -60, "clipped": False, "gain": 40, "packets": [],
+                             "doa": None, "bearings": [{"t": time.time(), "bearing": 5.0, "quality": 2.7}]})
+        self.assertEqual(self.call("/api/df")[1]["lob"]["t"], s["lob"]["t"])
 
     def test_following_with_a_radio(self):
         """The real listener program, with a stand-in for the radio driver."""

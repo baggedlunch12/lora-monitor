@@ -35,13 +35,3 @@ def table(path, limit=20000):
         if c.get("device") and "battery" not in n:
             n.update(battery=c["device"].get("battery"), voltage=c["device"].get("voltage"))
     return list(out.values())
-
-
-def bearing_to(here, there):
-    """True bearing, degrees, and distance in metres, from here to there ({lat, lon} or (lat, lon))."""
-    (a, b), (c, d) = ((p["lat"], p["lon"]) if isinstance(p, dict) else p[:2] for p in (here, there))
-    a, b, c, d = map(math.radians, (a, b, c, d))
-    y = math.sin(d - b) * math.cos(c)
-    x = math.cos(a) * math.sin(c) - math.sin(a) * math.cos(c) * math.cos(d - b)
-    h = math.sin((c - a) / 2) ** 2 + math.cos(a) * math.cos(c) * math.sin((d - b) / 2) ** 2
-    return math.degrees(math.atan2(y, x)) % 360, 2 * 6_371_000 * math.asin(math.sqrt(h))

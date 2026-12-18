@@ -1,7 +1,7 @@
 """What the DF page is doing: strengths measured from this spot, saved bearings, the location.
 
-With a KrakenSDR array, bearings come from df.py directly, relative to the array's heading;
-the page says which way that is, and saving combines the bearings heard at this spot.
+With a KrakenSDR array, bearings come from df.py directly, relative to the array, which is mounted facing
+forward. A compass that turns with it (the phone app) makes them true bearings.
 """
 import json
 from pathlib import Path
@@ -15,7 +15,9 @@ from datetime import datetime, timezone
 from df import fit_bearing, locate, pattern
 from protocols import summary
 from doa import combine
-from gps import SCHEMA as TRACK_SCHEMA, Track, metres
+from gps import SCHEMA as TRACK_SCHEMA, Track
+
+CLEAR_DB = 5.0         # bearings under this quality are often noise or reflections: shown faint, not used
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS df_samples(
  id INTEGER PRIMARY KEY, t REAL, spot INTEGER, target TEXT, direction REAL, strength REAL);
@@ -28,6 +30,7 @@ class DfSession:
         self.path, self.gps, self.lock = path, gps, threading.RLock()
         self.array = array                         # {"shape", "size"} for a KrakenSDR array, else None
         self.target = self.armed = self.manual = self.message = None
+        self.headings = deque(maxlen=1200)         # (time, true degrees), when a compass reports them
         self.reset_live()
         self.spot = 1 + max((r["n"] or 0 for r in self.rows("SELECT max(spot) n FROM df_samples")), default=0)
 
@@ -36,7 +39,6 @@ class DfSession:
         self.look = self.calibration = None
         self.doa = deque(maxlen=300)               # bearings heard at this spot, relative to the array
         self.since = time.time()                   # ones heard before this belong elsewhere
-        self.decoded = deque(maxlen=60)            # what packets said, once they ended
         self.only = None                           # a node to take bearings from, or None for all
 
     def rows(self, sql, args=()):
@@ -86,10 +88,12 @@ class DfSession:
             if "doa" in e:
                 self.look = e["doa"] or self.look
                 self.calibration = e.get("array")
-                self.doa.extend(b for b in e.get("bearings", []) if b["t"] >= self.since)
+                for b in e.get("bearings", []):
+                    if b["t"] >= self.since:
+                        facing = self.heading_at(b["t"])
+                        self.doa.append(b if facing is None else {**b, "heading": facing})
             # A packet is decoded once it ends, after its bearing: label both with who sent the copy heard.
             for d in e.get("decoded", []):
-                self.decoded.append(d)
                 for b in (*self.packets, *self.doa):
                     if abs(b["t"] - d["t"]) < 0.002:
                         b.update(node=d.get("heard"), summary=d.get("summary"))
@@ -143,31 +147,18 @@ class DfSession:
     def chosen(self):
         return [b for b in self.doa if not self.only or b.get("node") == self.only]
 
-    def nodes(self, heading=None):
-        """Nodes heard here with bearings: how many, their combined bearing, and for a node that reports
-        where it is, the bearing to that place, so the array can be checked against it."""
-        import nodes
-        out = {}
-        for b in self.doa:
-            if b.get("node"):
-                out.setdefault(b["node"], {"node": b["node"], "raw": []})["raw"].append(b["bearing"])
-        if not out:
-            return []
-        known = {n["node"]: n for n in nodes.table(self.path, 5000)}
-        here = self.position()
-        for n in out.values():
-            raw = n.pop("raw")
-            n["bearings"] = len(raw)
-            if heading is not None and (c := combine([(b + heading) % 360 for b in raw])).get("bearing") is not None:
-                n["measured"], n["spread"] = c["bearing"], c["spread"]
-            k = known.get(n["node"], {})
-            n.update({key: k[key] for key in ("name", "short_name", "position") if key in k})
-            if here and k.get("position"):
-                expect, dist = nodes.bearing_to(here, k["position"])
-                n["expected"], n["distance_m"] = round(expect, 1), round(dist)
-                if "measured" in n:
-                    n["error"] = round((n["measured"] - expect + 180) % 360 - 180, 1)
-        return sorted(out.values(), key=lambda n: -n["bearings"])
+    def turned(self, heading):
+        """Which way the array faces now (true degrees), from a compass that turns with it."""
+        with self.lock:
+            self.headings.append((time.time(), heading % 360))
+
+    def heading_at(self, t, within=1.0):
+        near = min(self.headings, key=lambda h: abs(h[0] - t), default=None)
+        return near[1] if near and abs(near[0] - t) <= within else None
+
+    def lob(self):
+        """The newest clear bearing: the line of bearing to show."""
+        return next((b for b in reversed(self.chosen()) if b["quality"] >= CLEAR_DB), None)
 
     def clear_doa(self):
         with self.lock:
@@ -175,12 +166,25 @@ class DfSession:
             self.since = time.time()
 
     def estimate(self, heading=None):
-        """With an array: the bearings heard here, turned by heading (true degrees of the array's heading)."""
+        """With an array: the bearings heard here, in true degrees. Each is turned by the compass heading it
+        was heard at; without a compass, by `heading`, using only the ones that agree with the newest, since
+        the array may have turned in between."""
         if self.array:
-            if heading is None:
-                return {"reason": "Set which way the array faces."}
             with self.lock:
-                return combine([(b["bearing"] + heading) % 360 for b in self.chosen()])
+                clear = [b for b in self.chosen() if b["quality"] >= CLEAR_DB]
+            if not clear:
+                return {"reason": "No clear bearing yet."}
+            new = clear[-1]
+            if "heading" in new:
+                true = [(b["bearing"] + b["heading"]) % 360 for b in clear if "heading" in b]
+            elif heading is None:
+                return {"reason": "Set which way you are facing."}
+            else:
+                true = [(b["bearing"] + heading) % 360 for b in clear if "heading" not in b
+                        and abs((b["bearing"] - new["bearing"] + 180) % 360 - 180) <= 20]
+            if len(true) < 3:                      # too few to judge the scatter: say so with a wide spread
+                return {"bearing": round(true[-1], 2), "spread": 15, "count": 1, "left_out": len(true) - 1}
+            return combine(true)
         s = self.samples()
         return fit_bearing([r["direction"] for r in s], [r["strength"] for r in s])
 
@@ -205,8 +209,8 @@ class DfSession:
                     "packets": list(self.packets), "armed": self.armed, "message": self.message,
                     "samples": s, "estimate": self.estimate(heading),
                     "array": self.array, "look": self.look, "calibration": self.calibration,
-                    "doa": self.chosen()[-100:], "only": self.only, "nodes": self.nodes(heading),
-                    "decoded": list(self.decoded)[-20:],
+                    "doa": self.chosen()[-100:], "only": self.only, "lob": self.lob(),
+                    "heading": self.heading_at(time.time(), 3),
                     "position": self.position(), "manual": bool(self.manual),
                     "gps": self.gps.summary() if self.gps else None}
 
@@ -253,7 +257,7 @@ class DemoWorld:
     def __init__(self, path):
         self.path, self.session, self.running, self.first = path, None, False, None
         self.gain, self.random = 50.0, random.Random(5)
-        self.pointing = 0.0
+        self.pointing = self.facing = 0.0          # facing: the pretend array, turning with its wearer
 
     def attach(self, session):
         self.session, self.first = session, session.spot
@@ -289,6 +293,9 @@ class DemoWorld:
         while self.running:
             time.sleep(0.5)
             tick += 1
+            if self.session.array:
+                self.facing = 70 * math.sin(tick / 16) % 360
+                self.session.turned(self.facing)
             self.step(tick % 4 == 0)
 
     def step(self, packet):
@@ -324,8 +331,8 @@ class DemoWorld:
                 db.close()
         event = {"t": now, "level": round(floor, 1), "peak": round(strength if packet else floor + 1, 1),
                  "clipped": clipped, "gain": self.gain, "packets": packets}
-        if array:                                  # the pretend array faces north
-            rel = (towards + self.random.gauss(0, 4)) % 360
+        if array:
+            rel = (towards - self.facing + self.random.gauss(0, 4)) % 360
             look = demo_look(array, rel, self.session.target["freq"] * 1e6)
             event.update(doa={**look, "t": now} if packet else None,
                          array={"calibrated": round(now) - 5, "alike": 0.97},

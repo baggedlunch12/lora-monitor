@@ -419,6 +419,8 @@ class Handler(BaseHTTPRequestHandler):
                 if here:
                     here = number({"latitude": here[0]}, "latitude", -90, 90), number({"longitude": here[1]}, "longitude", -180, 180)
                 app.session.new_spot(here or None)
+            elif self.path == "/api/df/heading":       # a compass that turns with the array
+                app.session.turned(number(req, "heading", -720, 720))
             elif self.path == "/api/df/only":
                 node = req.get("node")
                 if node is not None and (not isinstance(node, str) or len(node) > 40):

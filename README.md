@@ -156,7 +156,7 @@ the bottom. "Add to Home screen" (or Chrome's "Install") opens it like an app.
 Download `silentvane.apk` from the [Android app release](https://github.com/baggedlunch12/silentvane/releases/tag/android) on the
 phone and open it (allow installing from the browser when asked). The app finds the receiver on
 your Wi-Fi network (or you type its address), shows its pages full screen, keeps the screen on,
-and can use the phone's GPS for a direction-finding spot, so the receiver needs no GPS of its own.
+and lends the phone's GPS and compass to direction finding, so the receiver needs neither.
 The radio stays on the Pi or Gateworks board: Android cannot drive a KrakenSDR or a B205mini.
 GitHub builds the APK (`.github/workflows/android.yml`) whenever `android/` changes.
 
@@ -182,22 +182,26 @@ works out the bearing; bearings from two or more places give a location.
   A Pi 4 can follow up to 500 kHz; for a wider signal that is not LoRa, follow 500 kHz inside it.
 - Strength is in dB with the receiver gain taken off. It is not calibrated to dBm.
 - The stated accuracy covers measurement scatter, not reflections, which can be far worse.
-- Compass directions are typed in; the page cannot read the phone's compass.
+- With an antenna you turn by hand, compass directions are typed in.
 
 ### With a KrakenSDR's five antennas
 
     ./web.py --lan --radio kraken --array circle --size 0.1
 
-Each packet gives a bearing by itself, from one spot: no turning an antenna. Set which way the
-array faces on the page; save after a few packets, then do the same from another place.
+Each packet gives a line of bearing by itself: no turning an antenna. Mount the plate with ANT0
+facing forward. The page shows the line with straight ahead at the top, as degrees left or right.
+Save a bearing, then save another from a different place to get a location on the map.
 
 - **Array**: five identical antennas in a circle, ANT0 to ANT4 on CH0 to CH4, clockwise seen
   from above (the KrakenSDR guide's order), `--size` the radius in metres; or `--array line`
   with `--size` the spacing, ANT0 on the left when facing the way it points. A line cannot
   tell front from back. Neighbours must be under half a wavelength apart (16.5 cm at 906 MHz);
   a 10 cm radius suits 900 MHz. All five cables must be the same length, within a centimetre.
-- **Heading**: for a circle, the compass direction from its centre to ANT0. Turning the array
-  changes the bearings: clear them after turning it.
+- **Turning**: every packet measures the direction again, so the line is right when it is heard. For
+  it to follow you between packets, something must sense the turn: in the Android app, switch on
+  **Phone compass** and fix the phone so it turns with the plate (flat with its top edge forward, or
+  upright with its back forward). Browsers do not give a page the compass over plain http.
+- **Saving without a compass**: type which way you are facing beside **Save bearing**.
 - **Calibration**: the KrakenSDR's noise source, switched on for about half a second, lines the
   channels up and measures their phases; again after 10 s, then every 30 s, or after a gain
   change or lost samples. Packets in those moments are missed.
@@ -211,10 +215,9 @@ array faces on the page; save after a few packets, then do the same from another
   bearings far from the rest, mostly reflections, are left out.
 - A Pi 4 keeps up with five channels at 1 MS/s (about 40% of its time).
 - Each packet is decoded once it ends, and its bearing is labelled with the node that transmitted
-  that copy: the sender if heard directly, otherwise the relay. **Take bearings from** keeps one
-  node's bearings and drops everyone else's.
-- A node that reports its GPS position checks the array: the page shows its measured bearing
-  next to the bearing worked out from the two positions, and how far apart they are.
+  that copy: the sender if heard directly, otherwise the relay. A node's **Find** link uses only
+  that node's bearings.
+- Bearings under 5 dB quality are drawn faint and never used for the line or for saving.
 
 A USB GPS (NMEA over serial) is logged while the web page runs, or with `./gps.py`. If it is not
 found by itself, use `./web.py --gps /dev/ttyUSB0`. Positions are in the `track` table and are

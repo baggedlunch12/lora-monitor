@@ -8,6 +8,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.hardware.GeomagneticField;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -27,6 +32,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -55,7 +61,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * A window onto a SilentVane receiver (web.py --lan) on the local network.
  *
  * The receiver does the radio work; this shows its pages full screen, keeps the screen on, finds the
- * receiver on the Wi-Fi network, and lends the phone's GPS to the direction-finding page.
+ * receiver on the Wi-Fi network, and lends the phone's GPS and compass to the direction-finding page.
  */
 public class MainActivity extends Activity {
     static final int PORT = 9393;
@@ -72,6 +78,26 @@ public class MainActivity extends Activity {
     final AtomicReference<Location> fix = new AtomicReference<>();
     LocationManager locations;
     final LocationListener listener = location -> fix.set(location);
+    SensorManager sensors;
+    volatile double magnetic = Double.NaN;      // degrees clockwise from magnetic north
+    volatile long turnedAt;
+    final SensorEventListener compass = new SensorEventListener() {
+        final float[] r = new float[9];
+
+        @Override
+        public void onSensorChanged(SensorEvent e) {
+            SensorManager.getRotationMatrixFromVector(r, e.values);
+            // Lying flat: where the top edge points. Upright, as on a chest mount: where the back faces.
+            boolean flat = Math.abs(r[8]) > 0.7;
+            double east = flat ? r[1] : -r[2], north = flat ? r[4] : -r[5];
+            magnetic = (Math.toDegrees(Math.atan2(east, north)) + 360) % 360;
+            turnedAt = System.currentTimeMillis();
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        }
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -149,6 +175,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);       // the DF page's beeps
         web.addJavascriptInterface(new Bridge(), "LoraApp");
+        web.setWebChromeClient(new WebChromeClient());      // without it, the pages' confirm() always says no
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -372,6 +399,19 @@ public class MainActivity extends Activity {
                     l.getLatitude(), l.getLongitude(), l.getAccuracy(), age);
         }
 
+        /** Which way the phone faces; true north once it has a position, magnetic before that. */
+        @JavascriptInterface
+        public String heading() {
+            double h = magnetic;
+            if (Double.isNaN(h) || System.currentTimeMillis() - turnedAt > 2000) return "{}";
+            Location l = fix.get();
+            if (l != null) {
+                h += new GeomagneticField((float) l.getLatitude(), (float) l.getLongitude(),
+                        (float) l.getAltitude(), System.currentTimeMillis()).getDeclination();
+            }
+            return String.format(java.util.Locale.ROOT, "{\"heading\":%.1f,\"true_north\":%b}", (h + 360) % 360, l != null);
+        }
+
         @JavascriptInterface
         public String version() {
             try {
@@ -422,12 +462,16 @@ public class MainActivity extends Activity {
         super.onPause();
         web.onPause();
         if (locations != null) locations.removeUpdates(listener);
+        if (sensors != null) sensors.unregisterListener(compass);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         web.onResume();
+        sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        Sensor rotation = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        if (rotation != null) sensors.registerListener(compass, rotation, SensorManager.SENSOR_DELAY_UI);
         if (receiver != null && web.getParent() != null) startLocation();
     }
 
