@@ -17,7 +17,7 @@ simulated radios only: no RTL-SDR dongle or HackRF has been tried yet.
     ./monitor.py                     # cycle through the bands, 60 s each
     ./monitor.py --band meshtastic   # stay on one
     ./monitor.py --report            # summary
-    make test                        # simulated signals, no radio needed
+    make test                        # simulated signals, no radio needed (page checks need nodejs)
 
 Connect a 902–928 MHz antenna to **RX2**, and the radio to a blue USB 3 port.
 
