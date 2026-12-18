@@ -66,12 +66,13 @@ td, th { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); } td:last
   </section>
 
   <section class="card">
-    <h2>Point the antenna and measure</h2>
+    <h2 id="pointTitle">Point the antenna and measure</h2>
     <div class="heading" id="heading">0° N</div>
     <input type="range" id="dir" min="0" max="359" value="0" aria-label="Direction the antenna points, in degrees">
     <div class="turn"><button data-turn="-45">− 45°</button><button data-turn="-5">− 5°</button><button data-turn="5">+ 5°</button><button data-turn="45">+ 45°</button></div>
     <button class="primary big" id="measure" disabled>Measure this direction</button>
     <p class="note" id="step">Set this to your compass reading, hold the antenna still, then press the button.</p>
+    <p class="note" id="arrayNote" hidden></p>
     <div class="row" style="margin-top:12px"><label>Compass correction, ° east <input type="number" id="declination" step="0.5" min="-60" max="60" value="0"></label></div>
     <p class="note">Use your local magnetic declination, with minus for west, or 0 if your compass shows true north.</p>
   </section>
@@ -130,7 +131,7 @@ function beep(level) {                       // higher pitch means stronger
 }
 
 async function poll() {
-  let s; try { s = await api("/api/df"); } catch { fail("Can't reach the Pi."); return; }
+  let s; try { s = await api(`/api/df?heading=${trueDir()}`); } catch { fail("Can't reach the Pi."); return; }
   if ($("error").textContent === "Can't reach the Pi.") fail();
   state = s;
   $("demo").hidden = !s.demo;
@@ -143,16 +144,27 @@ async function poll() {
   if (value != null) { low = Math.min(low, value); high = Math.max(high, value); }
   const part = value == null ? 0 : (value - low) / (high - low || 1);
   $("bar").style.width = part * 100 + "%";
+  const towards = p && p.bearing != null ? `, towards ${Math.round(wrap(p.bearing + shownDir()))}°` : "";
   $("heard").textContent = !s.running ? (s.busy ? "The radio is busy: stop the monitor first." : s.target && s.log.length ? "Stopped. " + s.log[s.log.length - 1] : "Not following a signal yet.")
-    : !fresh ? "Starting the radio…" : lora ? (p ? `Last packet ${Math.max(0, s.now - p.t).toFixed(0)} s ago, ${s.packets.length} so far` : "Listening. No packets yet.") : "Receiving.";
+    : !fresh ? (s.array ? "Starting the radio and calibrating…" : "Starting the radio…") : lora ? (p ? `Last packet ${Math.max(0, s.now - p.t).toFixed(0)} s ago${towards}, ${s.packets.length} so far` : "Listening. No packets yet.") : "Receiving.";
   if (fresh && (lora ? p && p.t > lastPacket : true)) { if (lora) { if (lastPacket) beep(part); lastPacket = p.t; } else beep(part); }
   $("gainText").textContent = s.live ? s.live.gain : s.target ? s.target.gain : 50;
   $("less").disabled = $("more").disabled = !fresh; $("clip").hidden = !(fresh && (s.live.clipped || (p && p.clipped && s.now - p.t < 5)));
+  const arr = s.array, circle = arr && arr.shape === "circle";
+  $("pointTitle").textContent = !arr ? "Point the antenna and measure" : circle ? "Which way ANT0 faces" : "Which way the array faces";
+  $("dir").setAttribute("aria-label", arr ? "Compass direction the array faces, in degrees" : "Direction the antenna points, in degrees");
+  $("measure").hidden = !!arr;
   $("measure").disabled = !fresh; $("measure").textContent = s.armed ? "Waiting… hold still (press to cancel)" : "Measure this direction";
-  $("step").textContent = s.message || (s.armed ? (lora ? "The next packet will be used for this direction." : "Measuring for about 2 seconds.") : "Set this to your compass reading, hold the antenna still, then press the button.");
-  $("save").disabled = !("bearing" in s.estimate); $("undo").disabled = !s.samples.length;
+  $("step").textContent = arr ? (circle ? "Set this to the compass direction from the centre of the circle to ANT0, and keep the array still. Each packet gives a bearing by itself." : "Set this to the compass direction the line of antennas faces, with ANT0 on your left, and keep it still. A line cannot tell front from back: point it roughly towards the signal.")
+    : s.message || (s.armed ? (lora ? "The next packet will be used for this direction." : "Measuring for about 2 seconds.") : "Set this to your compass reading, hold the antenna still, then press the button.");
+  const c = s.calibration;
+  $("arrayNote").hidden = !arr;
+  if (arr) $("arrayNote").textContent = `Antennas: ${circle ? `a circle of 5, ${+(arr.size * 100).toFixed(1)} cm radius, ANT1–ANT4 clockwise from ANT0 seen from above` : `a line of 5, ${+(arr.size * 100).toFixed(1)} cm apart`}; all five cables the same length.` + (c && fresh ? ` Calibrated ${Math.max(0, Math.round(s.now - c.calibrated))} s ago; the channels match ${c.alike >= 0.9 ? "well" : "poorly"} (${c.alike}).` : "") + " Turned the array? Clear the bearings.";
+  $("save").disabled = !("bearing" in s.estimate);
+  $("undo").textContent = arr ? "Clear bearings" : "Undo last"; $("undo").disabled = arr ? !s.doa.length : !s.samples.length;
   const e = s.estimate;
-  $("estimate").replaceChildren(...("bearing" in e ? ["The signal is towards ", el("b", {}, `${Math.round(wrap(e.bearing - declination()))}° ${point(e.bearing - declination())}`), ` on your compass, give or take ${Math.round(e.spread)}°.`] : [s.samples.length ? e.reason : "Measure at least four directions, all the way round. Eight is better."]));
+  $("estimate").replaceChildren(...("bearing" in e ? ["The signal is towards ", el("b", {}, `${Math.round(wrap(e.bearing - declination()))}° ${point(e.bearing - declination())}`), ` on your compass, give or take ${Math.round(e.spread)}°` + (arr ? `, from ${e.count} bearings${e.left_out ? ` (${e.left_out} far from the rest left out)` : ""}.` : ".")]
+    : [arr ? (s.doa.length ? e.reason : lora ? "No bearings yet: each packet heard gives one." : "No bearings yet: they come while the signal is on.") : s.samples.length ? e.reason : "Measure at least four directions, all the way round. Eight is better."]));
   const g = s.gps, pos = s.position;
   $("position").replaceChildren(el("i", { className: "dot " + (pos ? "good" : "warn") }), pos ? `${pos[0].toFixed(5)}, ${pos[1].toFixed(5)}${s.manual ? " (typed in)" : g && g.satellites ? `, ${g.satellites} satellites` : ""}` : `${g ? g.status[0].toUpperCase() + g.status.slice(1) : "No GPS"}. Bearings without a position can't go on the map.`,
     ...(g && g.clock_off_s ? [el("br"), `The Pi's clock is off by about ${Math.abs(g.clock_off_s)} s.`] : []));
@@ -160,11 +172,18 @@ async function poll() {
 }
 
 function polar() {
-  const s = state, c = 170, R = 128, o = $("polar"); o.replaceChildren();
+  const s = state, c = 170, R = 128, o = $("polar"), lora = s.target && s.target.sf; o.replaceChildren();
   const at = (d, r) => [c + r * Math.sin(rad(d)), c - r * Math.cos(rad(d))];
   for (const k of [1 / 3, 2 / 3, 1]) o.append(svg("circle", { cx: c, cy: c, r: R * k, fill: "none", stroke: "var(--grid)" }));
   for (let d = 0; d < 360; d += 45) { const [x, y] = at(d, R), [tx, ty] = at(d, R + 20); o.append(svg("line", { x1: c, y1: c, x2: x, y2: y, stroke: "var(--grid)" }), svg("text", { x: tx, y: ty + 5, "text-anchor": "middle" }, point(d))); }
   const D = declination();                                    // drawn as the compass shows it
+  if (s.array) {                               // the array's latest beam, and each bearing heard here
+    const k = s.look, live = k && s.now - k.t < (lora ? 120 : 3);          // a packet's beam stays until the next
+    if (live) { const pts = k.picture.map((db, i) => at(i * 5 + shownDir(), R * Math.max(0.04, 1 + Math.max(db, -20) / 20)));
+      o.append(svg("polygon", { points: pts.map(q => q.join(",")).join(" "), fill: "var(--s1)", "fill-opacity": .18, stroke: "var(--s1)", "stroke-width": 1.5 })); }
+    s.doa.forEach((b, i) => { const [x, y] = at(b.bearing + shownDir(), R * .86), m = svg("circle", { cx: x, cy: y, r: i === s.doa.length - 1 ? 7 : 5, fill: "var(--s1)", stroke: "var(--surface)", "stroke-width": 2 });
+      m.append(svg("title", {}, `${Math.round(wrap(b.bearing + shownDir()))}°, quality ${b.quality} dB`)); o.append(m); });
+  }
   if ("bearing" in s.estimate) { const b = s.estimate.bearing - D, w = s.estimate.spread, [x1, y1] = at(b - w, R), [x2, y2] = at(b + w, R), [x, y] = at(b, R);
     o.append(svg("path", { d: `M${c} ${c}L${x1} ${y1}A${R} ${R} 0 0 1 ${x2} ${y2}Z`, fill: "var(--s2)", opacity: .22 }), svg("line", { x1: c, y1: c, x2: x, y2: y, stroke: "var(--s2)", "stroke-width": 3 })); }
   const [hx, hy] = at(shownDir(), R + 5), [ix, iy] = at(shownDir(), R - 12); o.append(svg("line", { x1: hx, y1: hy, x2: ix, y2: iy, stroke: "var(--ink)", "stroke-width": 5, "stroke-linecap": "round" }));
@@ -213,8 +232,8 @@ $("pick").onchange = () => { const v = $("pick").value.split("/"); if (v.length 
 const gain = step => act("/api/df/gain", () => ({ gain: Math.max(0, Math.min(76, state.live.gain + step)) }));
 $("less").onclick = gain(-10); $("more").onclick = gain(10);
 $("measure").onclick = () => (state.armed ? act("/api/df/cancel") : act("/api/df/measure", () => ({ direction: trueDir() })))();
-$("save").onclick = act("/api/df/save", {}, map);
-$("undo").onclick = act("/api/df/delete", () => ({ what: "sample", id: state.samples[state.samples.length - 1].id }));
+$("save").onclick = act("/api/df/save", () => ({ heading: trueDir() }), map);
+$("undo").onclick = () => act("/api/df/delete", state.array ? { what: "doa" } : { what: "sample", id: state.samples[state.samples.length - 1].id })();
 $("spot").onclick = act("/api/df/spot", {}, map);
 $("manual").onsubmit = e => { e.preventDefault(); const v = $("latlon").value.split(/[,\s]+/).filter(Boolean).map(Number); if (v.length !== 2 || v.some(isNaN)) return fail("Type the position as latitude, longitude, like 40.12345, -75.12345"); if (state.samples.length && !confirm("This starts a new spot and clears the directions measured here. Continue?")) return; act("/api/df/spot", { position: v }, map)(); };
 

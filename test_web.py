@@ -198,6 +198,42 @@ class Web(unittest.TestCase):
         self.assertEqual(len(self.call("/api/df/map")[1]["bearings"]), 2)
         session.armed = None
 
+    def test_direction_finding_with_an_array(self):
+        """KrakenSDR mode: bearings come with each packet; the heading turns them; two spots give a place."""
+        self.server.close()
+        self.server.shutdown()
+        self.server.server_close()
+        self.server = web.Server(("127.0.0.1", 0), self.root, demo=True, radio="kraken",
+                                 array={"shape": "circle", "size": 0.1})
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        world = self.server.world
+        self.assertEqual(self.call("/api/start", {"mode": "df", "freq": 2440, "bw": 250})[0], 400)   # beyond 1766 MHz
+        world.start = lambda gain: setattr(world, "running", True)
+        self.assertEqual(self.call("/api/start", {"mode": "df", "freq": 906.875, "bw": 250, "sf": 11})[0], 200)
+        for spot in range(2):
+            time.sleep(0.01)
+            for _ in range(8):
+                world.step(True)
+            s = self.call("/api/df?heading=0")[1]
+            self.assertEqual(s["array"], {"shape": "circle", "size": 0.1})
+            x, y = world.xy()
+            towards = np.degrees(np.arctan2(world.HIDDEN[0] - x, world.HIDDEN[1] - y)) % 360
+            self.assertLess(abs((s["estimate"]["bearing"] - towards + 180) % 360 - 180), 5)
+            turned = self.call("/api/df?heading=90")[1]["estimate"]["bearing"]
+            self.assertAlmostEqual((turned - s["estimate"]["bearing"]) % 360, 90, delta=0.01)
+            self.assertEqual(self.call("/api/df/save", {})[0], 400)                 # which way it faced is needed
+            self.assertEqual(self.call("/api/df/save", {"heading": 0})[0], 200)
+            self.assertEqual(self.call("/api/df/spot", {})[0], 200)
+            self.assertEqual(self.call("/api/df?heading=0")[1]["doa"], [])          # a new spot starts afresh
+        m = self.call("/api/df/map")[1]
+        x, y = world.HIDDEN
+        true = world.ORIGIN[0] + y / 111_320, world.ORIGIN[1] + x / (111_320 * np.cos(np.radians(world.ORIGIN[0])))
+        miss = metres(m["location"]["lat"], m["location"]["lon"], *true)
+        self.assertLess(miss, max(m["location"]["radius_m"], 30))
+        world.step(True)
+        self.assertEqual(self.call("/api/df/delete", {"what": "doa"})[0], 200)
+        self.assertEqual(self.call("/api/df?heading=0")[1]["doa"], [])
+
     def test_following_with_a_radio(self):
         """The real listener program, with a stand-in for the radio driver."""
         fake = Path(self.tmp.name) / "fake"

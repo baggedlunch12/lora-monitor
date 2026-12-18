@@ -1,4 +1,8 @@
-"""What the DF page is doing: strengths measured from this spot, saved bearings, the location."""
+"""What the DF page is doing: strengths measured from this spot, saved bearings, the location.
+
+With a KrakenSDR array, bearings come from df.py directly, relative to the array's heading;
+the page says which way that is, and saving combines the bearings heard at this spot.
+"""
 import math
 import random
 import sqlite3
@@ -7,6 +11,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from df import fit_bearing, locate, pattern
+from doa import combine
 from gps import SCHEMA as TRACK_SCHEMA, Track, metres
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS df_samples(
@@ -16,14 +21,18 @@ CREATE TABLE IF NOT EXISTS bearings(
 
 
 class DfSession:
-    def __init__(self, path, gps):
+    def __init__(self, path, gps, array=None):
         self.path, self.gps, self.lock = path, gps, threading.RLock()
+        self.array = array                         # {"shape", "size"} for a KrakenSDR array, else None
         self.target = self.armed = self.manual = self.message = None
         self.reset_live()
         self.spot = 1 + max((r["n"] or 0 for r in self.rows("SELECT max(spot) n FROM df_samples")), default=0)
 
     def reset_live(self):
         self.live, self.levels, self.packets = None, deque(maxlen=120), deque(maxlen=30)
+        self.look = self.calibration = None
+        self.doa = deque(maxlen=300)               # bearings heard at this spot, relative to the array
+        self.since = time.time()                   # ones heard before this belong elsewhere
 
     def rows(self, sql, args=()):
         if not self.path.exists():
@@ -69,6 +78,10 @@ class DfSession:
             self.live = {k: e[k] for k in ("t", "level", "peak", "clipped", "gain")}
             self.levels.append((e["t"], e["peak"]))
             self.packets.extend({**p, "clipped": e["clipped"]} for p in e["packets"])
+            if "doa" in e:
+                self.look = e["doa"] or self.look
+                self.calibration = e.get("array")
+                self.doa.extend(b for b in e.get("bearings", []) if b["t"] >= self.since)
             if not self.armed:
                 return
             since = self.armed["t"]
@@ -104,14 +117,30 @@ class DfSession:
             self.spot += 1
             self.armed = self.message = None
             self.manual = manual
+            self.doa.clear()
+            self.since = time.time()
 
     def samples(self):
         return self.rows("SELECT id, direction, strength FROM df_samples WHERE spot=? AND target=? ORDER BY id",
                          (self.spot, self.key))
 
-    def save(self):
+    def clear_doa(self):
+        with self.lock:
+            self.doa.clear()
+            self.since = time.time()
+
+    def estimate(self, heading=None):
+        """With an array: the bearings heard here, turned by heading (true degrees of the array's heading)."""
+        if self.array:
+            if heading is None:
+                return {"reason": "Set which way the array faces."}
+            with self.lock:
+                return combine([(b["bearing"] + heading) % 360 for b in self.doa])
         s = self.samples()
-        fit = fit_bearing([r["direction"] for r in s], [r["strength"] for r in s])
+        return fit_bearing([r["direction"] for r in s], [r["strength"] for r in s])
+
+    def save(self, heading=None):
+        fit = self.estimate(heading)
         if "bearing" not in fit:
             raise ValueError(fit["reason"])
         lat, lon = self.position() or (None, None)
@@ -124,12 +153,13 @@ class DfSession:
         table = {"sample": "df_samples", "bearing": "bearings"}[table]
         self.write(f"DELETE FROM {table} WHERE id=?", (number,))
 
-    def state(self):
+    def state(self, heading=None):
         with self.lock:
             s = self.samples()
             return {"target": self.target, "live": self.live, "now": time.time(), "spot": self.spot,
                     "packets": list(self.packets), "armed": self.armed, "message": self.message,
-                    "samples": s, "estimate": fit_bearing([r["direction"] for r in s], [r["strength"] for r in s]),
+                    "samples": s, "estimate": self.estimate(heading),
+                    "array": self.array, "look": self.look, "calibration": self.calibration, "doa": list(self.doa)[-100:],
                     "position": self.position(), "manual": bool(self.manual),
                     "gps": self.gps.summary() if self.gps else None}
 
@@ -151,6 +181,16 @@ class DfSession:
                         heard.append({"lat": at[0], "lon": at[1], "strength": round(p["strength"], 1)})
         return {"bearings": bearings, "heard": heard, "position": self.position(),
                 "location": locate([(b["lat"], b["lon"], b["bearing"], b["spread"]) for b in placed])}
+
+
+def demo_look(array, rel, freq):
+    """What the array would make of a clean signal from rel degrees."""
+    import numpy as np
+    from doa import bearing, positions, steering
+    steer = steering(positions(array["shape"], array["size"]), freq)
+    a = steering(positions(array["shape"], array["size"]), freq, [rel])[0]
+    b, quality, picture = bearing(np.outer(a, a.conj()) + 0.05 * np.eye(5), steer, array["shape"])
+    return {"bearing": b, "quality": round(quality, 1), "snr": 12.0, "picture": picture}
 
 
 class DemoWorld:
@@ -202,7 +242,8 @@ class DemoWorld:
         armed = self.session.armed
         pointing = armed["direction"] if armed else self.pointing
         self.pointing = pointing
-        strength = -15 - 30 * math.log10(far) + float(pattern(pointing - towards)) + self.random.gauss(0, 1.5)
+        array = self.session.array
+        strength = -15 - 30 * math.log10(far) + (0 if array else float(pattern(pointing - towards))) + self.random.gauss(0, 1.5)
         floor = -118 + self.random.gauss(0, 0.5)
         clipped = strength + self.gain > 0
         packets = [{"t": now - 0.05, "strength": round(strength, 1), "snr": round(strength - floor, 1),
@@ -220,8 +261,17 @@ class DemoWorld:
                 db.commit()
             finally:
                 db.close()
-        self.session.event({"t": now, "level": round(floor, 1), "peak": round(strength if packet else floor + 1, 1),
-                            "clipped": clipped, "gain": self.gain, "packets": packets})
+        event = {"t": now, "level": round(floor, 1), "peak": round(strength if packet else floor + 1, 1),
+                 "clipped": clipped, "gain": self.gain, "packets": packets}
+        if array:                                  # the pretend array faces north
+            rel = (towards + self.random.gauss(0, 4)) % 360
+            look = demo_look(array, rel, self.session.target["freq"] * 1e6)
+            event.update(doa={**look, "t": now} if packet else None,
+                         array={"calibrated": round(now) - 5, "alike": 0.97},
+                         bearings=[{"t": now, "bearing": look["bearing"], "quality": look["quality"]}] if packet else [])
+            for p in packets:
+                p.update(bearing=look["bearing"], quality=look["quality"])
+        self.session.event(event)
 
     @staticmethod
     def reset(path):

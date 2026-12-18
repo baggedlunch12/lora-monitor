@@ -6,6 +6,7 @@
   ./web.py --demo     try it with simulated signals, kept apart from real ones
   ./web.py --gps /dev/ttyUSB0    if the GPS is not found by itself
   ./web.py --radio kraken        use a KrakenSDR instead of the B205mini
+  ./web.py --radio kraken --array circle --size 0.1    its five antennas in a 10 cm circle, for DF
 """
 import argparse
 import base64
@@ -29,6 +30,7 @@ from df import MAX_KHZ
 from dfsession import DemoWorld, DfSession
 from gps import Gps
 from monitor import BANDS, DATA, LOW, RADIOS, STEP, Store, limits
+from doa import ambiguous
 from survey import RANGES, parse_range
 
 HERE = Path(__file__).resolve().parent
@@ -45,8 +47,8 @@ def number(req, name, low, high):
 class Collector:
     """Runs monitor.py, survey.py or df.py, one at a time."""
 
-    def __init__(self, data, session, radio="b205"):
-        self.session, self.radio = session, radio
+    def __init__(self, data, session, radio="b205", array=None):
+        self.session, self.radio, self.array = session, radio, array
         self.data, self.proc, self.mode, self.since = data, None, None, None
         self.log, self.lock = deque(maxlen=200), threading.Lock()
         self.spectra, self.count = [], 0           # the newest spectra, and how many there have been
@@ -75,9 +77,11 @@ class Collector:
                 args.append("--fast")
                 mode += " (fast)"
         elif req.get("mode") == "df":
-            target = df_target(req, self.radio)
+            target = df_target(req, self.radio, self.array)
             args = ["df.py", "--freq", str(target[0]), "--bw", str(target[1])]
             args += ["--sf", str(target[2])] if target[2] else []
+            if self.radio == "kraken":
+                args += ["--array", self.array["shape"], "--size", str(self.array["size"])] if self.array else ["--array", "none"]
             mode = f"following {target[0]:g} MHz"
         else:
             raise ValueError("unknown mode")
@@ -133,7 +137,7 @@ class Collector:
             self.proc.stdin.close()
 
 
-def df_target(req, radio="b205"):
+def df_target(req, radio="b205", array=None):
     sf = int(req["sf"]) if req.get("sf") else None
     if sf is not None and not 5 <= sf <= 12:
         raise ValueError("SF must be 5 to 12")
@@ -141,7 +145,10 @@ def df_target(req, radio="b205"):
         raise ValueError(f"this Pi can follow at most {MAX_KHZ} kHz" + ("" if sf else
                          f": for a wider signal, use {MAX_KHZ} kHz inside it"))
     (low, high), _, _ = limits(radio)
-    return number(req, "freq", low, high), number(req, "bw", 5, MAX_KHZ), sf
+    freq = number(req, "freq", low, high)
+    if array and (why := ambiguous(array["shape"], array["size"], freq * 1e6)):
+        raise ValueError(why)
+    return freq, number(req, "bw", 5, MAX_KHZ), sf
 
 
 RADIO_NAMES = {"b205": "B205mini", "kraken": "KrakenSDR"}
@@ -282,7 +289,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/df":
                 return self.reply((HERE / "df.html").read_bytes(), kind="text/html; charset=utf-8")
             if url.path == "/api/df":
-                return self.reply({**app.session.state(), "running": app.following(), "busy": app.collector.running(),
+                heading = number(q, "heading", -720, 720) if q.get("heading") else None
+                return self.reply({**app.session.state(heading), "running": app.following(), "busy": app.collector.running(),
                                    "demo": app.demo, "log": list(app.collector.log)[-5:]})
             if url.path == "/api/df/map":
                 return self.reply(app.session.map())
@@ -324,7 +332,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/start":
                 if app.world and req.get("mode") == "df":
                     gain = number({"gain": 50, **req}, "gain", 0, 76)
-                    app.session.begin(*df_target(req, app.collector.radio), gain)
+                    app.session.begin(*df_target(req, app.collector.radio, app.collector.array), gain)
                     app.world.start(gain)
                 elif app.demo:
                     raise ValueError("this is the demo: run ./web.py without --demo to use the radio")
@@ -350,9 +358,12 @@ class Handler(BaseHTTPRequestHandler):
                     here = number({"latitude": here[0]}, "latitude", -90, 90), number({"longitude": here[1]}, "longitude", -180, 180)
                 app.session.new_spot(here or None)
             elif self.path == "/api/df/save":
-                app.session.save()
+                app.session.save(number(req, "heading", -720, 720) if "heading" in req else None)
             elif self.path == "/api/df/delete":
-                app.session.forget(req["what"], int(req["id"]))
+                if req["what"] == "doa":
+                    app.session.clear_doa()
+                else:
+                    app.session.forget(req["what"], int(req["id"]))
             elif self.path == "/api/label":
                 app.data.label(int(req["id"]), req.get("label"))
             else:
@@ -365,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, data, demo=False, gps=None, radio="b205"):
+    def __init__(self, address, data, demo=False, gps=None, radio="b205", array=None):
         super().__init__(address, Handler)
         data.mkdir(parents=True, exist_ok=True)
         Store(data, 5000).db.close()               # creates or updates the database
@@ -373,10 +384,10 @@ class Server(ThreadingHTTPServer):
         if demo:
             DemoWorld.reset(database)
         self.world = DemoWorld(database) if demo else None
-        self.session = DfSession(database, self.world or Gps(database, gps).start())
+        self.session = DfSession(database, self.world or Gps(database, gps).start(), array)
         if self.world:
             self.world.attach(self.session)
-        self.data, self.demo, self.collector = Data(data), demo, Collector(data, self.session, radio)
+        self.data, self.demo, self.collector = Data(data), demo, Collector(data, self.session, radio, array)
 
     def following(self):
         if self.world:
@@ -396,7 +407,11 @@ def main():
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--gps", metavar="DEVICE", help="serial port of the GPS")
     ap.add_argument("--radio", choices=RADIOS, default="b205", help="b205 (default) or kraken")
+    ap.add_argument("--array", choices=("circle", "line", "none"), default="circle",
+                    help="KrakenSDR antennas for direction finding: circle (default), line, or none")
+    ap.add_argument("--size", type=float, default=0.1, help="circle radius or line spacing, metres (default 0.1)")
     a = ap.parse_args()
+    array = {"shape": a.array, "size": a.size} if a.radio == "kraken" and a.array != "none" else None
     data = a.data
     if a.demo:
         from synth import demo
@@ -404,7 +419,7 @@ def main():
         if not (data / "detections.db").exists():
             print("making simulated signals, about two minutes...", flush=True)
             demo(data)
-    server = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), data, a.demo, a.gps, a.radio)
+    server = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), data, a.demo, a.gps, a.radio, array)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())
     print(f"http://{socket.gethostname() + '.local' if a.lan else 'localhost'}:{a.port}  (Ctrl+C to stop)",
           flush=True)

@@ -27,9 +27,8 @@ Every program takes `--radio kraken` to use a KrakenSDR instead of the B205mini:
     ./web.py --lan --radio kraken
 
 - Give it its own 5 V supply of at least 2.4 A on the power port; the data port carries no power.
-- Only channel CH0 (serial 1000) is used, as a single receiver. The five channels are not yet
-  kept in step, so the KrakenSDR cannot find a direction by itself: direction finding works as
-  with the B205mini, by pointing a directional antenna connected to CH0.
+- The monitor and the survey use channel CH0 (serial 1000) as a single receiver. Direction
+  finding uses all five; see below.
 - It covers 24–1766 MHz and up to 2.4 MS/s, so `survey.py` steps 2 MHz at a time (more steps
   than the B205mini) and cannot reach 2.4 GHz. Gain is 0–49.6 dB, in the tuner's own steps.
 - Samples are 8-bit, against 12-bit on the B205mini, so a strong nearby node limits how weak a
@@ -94,13 +93,40 @@ works out the bearing; bearings from two or more places give a location.
 - The stated accuracy covers measurement scatter, not reflections, which can be far worse.
 - Compass directions are typed in; the page cannot read the phone's compass.
 
+### With a KrakenSDR's five antennas
+
+    ./web.py --lan --radio kraken --array circle --size 0.1
+
+Each packet gives a bearing by itself, from one spot: no turning an antenna. Set which way the
+array faces on the page; save after a few packets, then do the same from another place.
+
+- **Array**: five identical antennas in a circle, ANT0 to ANT4 on CH0 to CH4, clockwise seen
+  from above (the KrakenSDR guide's order), `--size` the radius in metres; or `--array line`
+  with `--size` the spacing, ANT0 on the left when facing the way it points. A line cannot
+  tell front from back. Neighbours must be under half a wavelength apart (16.5 cm at 906 MHz);
+  a 10 cm radius suits 900 MHz. All five cables must be the same length, within a centimetre.
+- **Heading**: for a circle, the compass direction from its centre to ANT0. Turning the array
+  changes the bearings: clear them after turning it.
+- **Calibration**: the KrakenSDR's noise source, switched on for about half a second, lines the
+  channels up and measures their phases; again after 10 s, then every 30 s, or after a gain
+  change or lost samples. Packets in those moments are missed.
+- The standard librtlsdr leaves the tuners' frequency synthesizers dithering, so each channel
+  drifts a fraction of a hertz from CH0 (a multiple of about 0.072 Hz). The drift is measured
+  at each calibration and taken out; between calibrations it holds the phases within about
+  3–6°. KrakenRF's own librtlsdr can turn the dithering off, which this does not use yet.
+- Bearings come from MUSIC, using the strongest 15% of the signal's time-frequency cells, so
+  LoRa packets below the noise still give them: in simulation, within 2° at −15 dB SNR. Each
+  has a quality in dB; under 2 dB (pure noise reaches 1.5) it is left out. When combining,
+  bearings far from the rest, mostly reflections, are left out.
+- A Pi 4 keeps up with five channels at 1 MS/s (about 40% of its time).
+
 A USB GPS (NMEA over serial) is logged while the web page runs, or with `./gps.py`. If it is not
 found by itself, use `./web.py --gps /dev/ttyUSB0`. Positions are in the `track` table and are
 matched to packets by time.
 
 ## Files
 
-`monitor.py` and `kraken.py` run the B205mini and the KrakenSDR, `lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
+`monitor.py` and `kraken.py` run the B205mini and the KrakenSDR, `doa.py` turns five channels into a bearing, `lora_dsp.py` and `kernel.c` find LoRa with known settings, `bursts.py` finds any burst and LoRa
 with unknown settings, `web.py`, `web.html` and `df.html` are the web pages,
 `decode.py` reads Meshtastic headers, `df.py` and `dfsession.py` do the direction finding, `gps.py` reads the GPS, and `synth.py` makes test signals.
 
